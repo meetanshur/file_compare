@@ -178,28 +178,23 @@ class DuckDBStore:
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS comparison_records (
-                record_id BIGINT PRIMARY KEY DEFAULT nextval('record_id_sequence'),
+                record_id BIGINT NOT NULL DEFAULT nextval('record_id_sequence'),
                 side VARCHAR NOT NULL CHECK (side IN ('A', 'B')),
-                record_key JSON,
                 record_key_text VARCHAR,
+                row_hash VARCHAR NOT NULL
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS comparison_record_payloads (
+                record_id BIGINT NOT NULL,
                 payload JSON NOT NULL,
                 comparison_payload JSON
             )
             """
         )
-        connection.execute(
-            "ALTER TABLE comparison_records ADD COLUMN IF NOT EXISTS record_key_text VARCHAR"
-        )
-        connection.execute(
-            "ALTER TABLE comparison_records ADD COLUMN IF NOT EXISTS comparison_payload JSON"
-        )
-        connection.execute(
-            """
-            UPDATE comparison_records
-            SET record_key_text = CAST(record_key AS VARCHAR)
-            WHERE record_key IS NOT NULL AND record_key_text IS NULL
-            """
-        )
+        self._migrate_wide_comparison_records()
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS comparison_differences (
@@ -212,12 +207,9 @@ class DuckDBStore:
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS field_comparison_records (
-                record_id BIGINT PRIMARY KEY DEFAULT nextval('field_record_id_sequence'),
+                record_id BIGINT NOT NULL DEFAULT nextval('field_record_id_sequence'),
                 side VARCHAR NOT NULL CHECK (side IN ('A', 'B')),
-                record_key JSON NOT NULL,
                 record_key_text VARCHAR NOT NULL,
-                field_order JSON NOT NULL,
-                payload JSON NOT NULL,
                 row_hash VARCHAR NOT NULL
             )
             """
@@ -239,6 +231,92 @@ class DuckDBStore:
             )
             """
         )
+        self._migrate_wide_field_comparison_records()
+
+    def _migrate_wide_comparison_records(self) -> None:
+        connection = self._require_connection()
+        columns = {
+            str(row[1])
+            for row in connection.execute("PRAGMA table_info('comparison_records')").fetchall()
+        }
+        if "payload" not in columns:
+            return
+
+        connection.execute("BEGIN TRANSACTION")
+        try:
+            connection.execute(
+                """
+                CREATE TABLE comparison_records_narrow (
+                    record_id BIGINT NOT NULL,
+                    side VARCHAR NOT NULL CHECK (side IN ('A', 'B')),
+                    record_key_text VARCHAR,
+                    row_hash VARCHAR NOT NULL
+                )
+                """
+            )
+            connection.execute(
+                """
+                INSERT INTO comparison_records_narrow
+                    (record_id, side, record_key_text, row_hash)
+                SELECT record_id, side,
+                    coalesce(record_key_text, CAST(record_key AS VARCHAR)),
+                    sha256(CAST(coalesce(comparison_payload, payload) AS VARCHAR))
+                FROM comparison_records
+                """
+            )
+            connection.execute(
+                """
+                INSERT INTO comparison_record_payloads (record_id, payload, comparison_payload)
+                SELECT record_id, payload, comparison_payload
+                FROM comparison_records
+                """
+            )
+            connection.execute("DROP TABLE comparison_records")
+            connection.execute("ALTER TABLE comparison_records_narrow RENAME TO comparison_records")
+            connection.execute("COMMIT")
+        except Exception:
+            connection.execute("ROLLBACK")
+            raise
+
+    def _migrate_wide_field_comparison_records(self) -> None:
+        connection = self._require_connection()
+        columns = {
+            str(row[1])
+            for row in connection.execute(
+                "PRAGMA table_info('field_comparison_records')"
+            ).fetchall()
+        }
+        if "field_order" not in columns and "payload" not in columns:
+            return
+
+        connection.execute("BEGIN TRANSACTION")
+        try:
+            connection.execute(
+                """
+                CREATE TABLE field_comparison_records_narrow (
+                    record_id BIGINT NOT NULL,
+                    side VARCHAR NOT NULL CHECK (side IN ('A', 'B')),
+                    record_key_text VARCHAR NOT NULL,
+                    row_hash VARCHAR NOT NULL
+                )
+                """
+            )
+            connection.execute(
+                """
+                INSERT INTO field_comparison_records_narrow
+                    (record_id, side, record_key_text, row_hash)
+                SELECT record_id, side, record_key_text, coalesce(row_hash, '')
+                FROM field_comparison_records
+                """
+            )
+            connection.execute("DROP TABLE field_comparison_records")
+            connection.execute(
+                "ALTER TABLE field_comparison_records_narrow RENAME TO field_comparison_records"
+            )
+            connection.execute("COMMIT")
+        except Exception:
+            connection.execute("ROLLBACK")
+            raise
 
     def _require_connection(self) -> duckdb.DuckDBPyConnection:
         if self._connection is None:
@@ -287,7 +365,7 @@ class DuckDBStore:
         if not isinstance(side, RecordSide):
             raise ValueError("side must be a RecordSide value")
         inserted = 0
-        batch: list[tuple[str, str | None, str | None, str, str | None]] = []
+        batch: list[tuple[str, str | None, str, str, str | None]] = []
 
         with self._lock:
             self._require_connection()
@@ -321,16 +399,19 @@ class DuckDBStore:
                             comparison_record[field] = value
                     if comparison_transform is not None:
                         comparison_record = dict(comparison_transform(comparison_record))
-                    key_json = None if key is None else _serialize_json(key)
+                    key_text = None if key is None else _serialize_json(key)
                     payload_json = _serialize_json(record)
                     comparison_payload_json = (
                         None if comparison_record == record else _serialize_json(comparison_record)
                     )
+                    row_hash = hashlib.sha256(
+                        (comparison_payload_json or payload_json).encode("utf-8")
+                    ).hexdigest()
                     batch.append(
                         (
                             side.value,
-                            key_json,
-                            key_json,
+                            key_text,
+                            row_hash,
                             payload_json,
                             comparison_payload_json,
                         )
@@ -376,7 +457,7 @@ class DuckDBStore:
             raise ValueError("At least one record key field must be configured")
 
         inserted = 0
-        record_batch: list[tuple[int, str, str, str, str, str, str]] = []
+        record_batch: list[tuple[int, str, str, str, str]] = []
         value_batch: list[tuple[str, int, str, int, str, str, str, str]] = []
         with self._lock:
             connection = self._require_connection()
@@ -433,17 +514,7 @@ class DuckDBStore:
                     row_hash = hashlib.sha256(
                         _serialize_json(hash_parts).encode("utf-8")
                     ).hexdigest()
-                    record_batch.append(
-                        (
-                            record_id,
-                            side.value,
-                            key_json,
-                            key_json,
-                            _serialize_json(list(fields)),
-                            "{}",
-                            row_hash,
-                        )
-                    )
+                    record_batch.append((record_id, side.value, key_json, row_hash))
                     inserted += 1
                     if len(record_batch) >= self.batch_size:
                         self._insert_field_record_batch(record_batch, value_batch)
@@ -460,7 +531,7 @@ class DuckDBStore:
 
     def _insert_field_record_batch(
         self,
-        record_batch: list[tuple[int, str, str, str, str, str, str]],
+        record_batch: list[tuple[int, str, str, str, str]],
         value_batch: list[tuple[str, int, str, int, str, str, str, str]],
     ) -> None:
         connection = self._require_connection()
@@ -473,8 +544,6 @@ class DuckDBStore:
                     "side",
                     "record_key",
                     "record_key_text",
-                    "field_order",
-                    "payload",
                     "row_hash",
                 ],
             )
@@ -501,24 +570,7 @@ class DuckDBStore:
             raise
 
     def create_field_record_indexes(self) -> None:
-        """Create join indexes after field-record ingestion is complete."""
-        with self._lock:
-            try:
-                connection = self._require_connection()
-                connection.execute(
-                    """
-                    CREATE INDEX IF NOT EXISTS field_record_key_idx
-                    ON field_comparison_records (side, record_key_text)
-                    """
-                )
-                connection.execute(
-                    """
-                    CREATE INDEX IF NOT EXISTS field_value_record_idx
-                    ON field_comparison_values (side, record_id, field_name)
-                    """
-                )
-            except duckdb.Error as exc:
-                raise StorageError("Could not index field-comparison records.") from exc
+        """Retained as a compatibility no-op; DuckDB joins do not need ART indexes."""
 
     def iter_field_comparison_differences(
         self,
@@ -798,111 +850,45 @@ class DuckDBStore:
                         SELECT record_key_text
                         FROM key_counts
                         WHERE record_count > 1
-                        GROUP BY record_key_text
                     ),
                     unique_a AS (
-                        SELECT record_id, record_key, record_key_text, payload, comparison_payload
-                        FROM comparison_records
-                        WHERE side = 'A'
-                          AND record_key_text IS NOT NULL
-                          AND record_key_text NOT IN (SELECT record_key_text FROM duplicate_keys)
+                        SELECT r.record_id, r.record_key_text, r.row_hash
+                        FROM comparison_records r
+                        JOIN key_counts c USING (side, record_key_text)
+                        WHERE r.side = 'A' AND c.record_count = 1
                     ),
                     unique_b AS (
-                        SELECT record_id, record_key, record_key_text, payload, comparison_payload
-                        FROM comparison_records
-                        WHERE side = 'B'
-                          AND record_key_text IS NOT NULL
-                          AND record_key_text NOT IN (SELECT record_key_text FROM duplicate_keys)
+                        SELECT r.record_id, r.record_key_text, r.row_hash
+                        FROM comparison_records r
+                        JOIN key_counts c USING (side, record_key_text)
+                        WHERE r.side = 'B' AND c.record_count = 1
                     ),
-                    duplicate_findings AS (
+                    duplicate_hash_counts AS (
                         SELECT
-                            'duplicate_key' AS comparison_type,
-                            c.record_key_text,
-                            min(c.record_key_text)::JSON AS record_key,
-                            c.side,
-                            c.record_count,
-                            NULL::JSON AS value_a,
-                            NULL::JSON AS value_b,
-                            'duplicate_warning' AS detail
-                        FROM key_counts c
-                        WHERE c.record_count > 1
-                        GROUP BY c.record_key_text, c.side, c.record_count
+                            r.side,
+                            r.record_key_text,
+                            r.row_hash,
+                            count(*) AS record_count,
+                            min(r.record_id) AS record_id
+                        FROM comparison_records r
+                        JOIN duplicate_keys d USING (record_key_text)
+                        GROUP BY r.side, r.record_key_text, r.row_hash
                     ),
-                    duplicate_totals AS (
-                        SELECT side, record_key_text, record_count
-                        FROM key_counts
-                        WHERE record_key_text IN (SELECT record_key_text FROM duplicate_keys)
-                    ),
-                    duplicate_size_findings AS (
+                    duplicate_hash_findings AS (
                         SELECT
-                            'duplicate_key' AS comparison_type,
-                            d.record_key_text,
-                            d.record_key_text::JSON AS record_key,
-                            'A vs B' AS side,
-                            NULL::BIGINT AS record_count,
-                            to_json(struct_pack(record_count := coalesce(a.record_count, 0)))
-                                AS value_a,
-                            to_json(struct_pack(record_count := coalesce(b.record_count, 0)))
-                                AS value_b,
-                            'group_size' AS detail
-                        FROM (
-                            SELECT
-                                d.record_key_text,
-                                min(r.record_key_text)::JSON AS record_key
-                            FROM duplicate_keys d
-                            JOIN comparison_records r USING (record_key_text)
-                            GROUP BY d.record_key_text
-                        ) d
-                        LEFT JOIN duplicate_totals a
-                          ON a.record_key_text = d.record_key_text AND a.side = 'A'
-                        LEFT JOIN duplicate_totals b
-                          ON b.record_key_text = d.record_key_text AND b.side = 'B'
-                        WHERE coalesce(a.record_count, 0) != coalesce(b.record_count, 0)
-                    ),
-                    duplicate_payload_counts AS (
-                        SELECT
-                            side,
-                            record_key_text,
-                            CAST(coalesce(comparison_payload, payload) AS VARCHAR) AS payload_text,
-                            any_value(payload) AS payload,
-                            count(*) AS record_count
-                        FROM comparison_records
-                        WHERE record_key_text IN (SELECT record_key_text FROM duplicate_keys)
-                        GROUP BY
-                            side,
-                            record_key_text,
-                            CAST(coalesce(comparison_payload, payload) AS VARCHAR)
-                    ),
-                    duplicate_record_findings AS (
-                        SELECT
-                            'duplicate_key' AS comparison_type,
                             coalesce(a.record_key_text, b.record_key_text) AS record_key_text,
-                            coalesce(a.record_key_text, b.record_key_text)::JSON AS record_key,
-                            'A vs B' AS side,
-                            NULL::BIGINT AS record_count,
-                            CASE
-                                WHEN a.record_count IS NULL THEN NULL::JSON
-                                ELSE to_json(struct_pack(
-                                    record_value := a.payload,
-                                    count := a.record_count
-                                ))
-                            END AS value_a,
-                            CASE
-                                WHEN b.record_count IS NULL THEN NULL::JSON
-                                ELSE to_json(struct_pack(
-                                    record_value := b.payload,
-                                    count := b.record_count
-                                ))
-                            END AS value_b,
-                            'record_mismatch' AS detail
+                            a.record_id AS record_a,
+                            b.record_id AS record_b,
+                            coalesce(a.record_count, 0) AS count_a,
+                            coalesce(b.record_count, 0) AS count_b
                         FROM (
-                            SELECT * FROM duplicate_payload_counts WHERE side = 'A'
+                            SELECT record_key_text, row_hash, record_count, record_id
+                            FROM duplicate_hash_counts WHERE side = 'A'
                         ) a
                         FULL OUTER JOIN (
-                            SELECT * FROM duplicate_payload_counts WHERE side = 'B'
-                        ) b
-                          ON a.record_key_text = b.record_key_text
-                         AND a.payload_text = b.payload_text
+                            SELECT record_key_text, row_hash, record_count, record_id
+                            FROM duplicate_hash_counts WHERE side = 'B'
+                        ) b USING (record_key_text, row_hash)
                         WHERE a.record_count IS NULL OR b.record_count IS NULL
                     ),
                     record_findings AS (
@@ -913,31 +899,67 @@ class DuckDBStore:
                                 ELSE 'update'
                             END AS comparison_type,
                             coalesce(a.record_key_text, b.record_key_text) AS record_key_text,
-                            coalesce(a.record_key, b.record_key) AS record_key,
-                            NULL::VARCHAR AS side,
-                            NULL::BIGINT AS record_count,
-                            a.payload AS value_a,
-                            b.payload AS value_b,
-                            'record' AS detail
+                            a.record_id AS record_a,
+                            b.record_id AS record_b
                         FROM unique_a a
                         FULL OUTER JOIN unique_b b
                           ON a.record_key_text = b.record_key_text
                         WHERE a.record_id IS NULL
                            OR b.record_id IS NULL
-                           OR coalesce(a.comparison_payload, a.payload)
-                              IS DISTINCT FROM
-                              coalesce(b.comparison_payload, b.payload)
+                           OR a.row_hash IS DISTINCT FROM b.row_hash
                     )
-                    SELECT *
-                    FROM (
-                        SELECT * FROM duplicate_findings
-                        UNION ALL
-                        SELECT * FROM duplicate_size_findings
-                        UNION ALL
-                        SELECT * FROM duplicate_record_findings
-                        UNION ALL
-                        SELECT * FROM record_findings
-                    ) all_findings
+                    SELECT
+                        'duplicate_key' AS comparison_type,
+                        record_key_text,
+                        side,
+                        record_count,
+                        NULL::BIGINT AS record_a,
+                        NULL::BIGINT AS record_b,
+                        NULL::BIGINT AS count_a,
+                        NULL::BIGINT AS count_b,
+                        'duplicate_warning' AS detail
+                    FROM key_counts
+                    WHERE record_count > 1
+                    UNION ALL
+                    SELECT
+                        'duplicate_key',
+                        record_key_text,
+                        'A vs B',
+                        NULL::BIGINT,
+                        NULL::BIGINT,
+                        NULL::BIGINT,
+                        coalesce(sum(record_count) FILTER (WHERE side = 'A'), 0),
+                        coalesce(sum(record_count) FILTER (WHERE side = 'B'), 0),
+                        'group_size'
+                    FROM key_counts
+                    WHERE record_key_text IN (SELECT record_key_text FROM duplicate_keys)
+                    GROUP BY record_key_text
+                    HAVING coalesce(sum(record_count) FILTER (WHERE side = 'A'), 0)
+                        != coalesce(sum(record_count) FILTER (WHERE side = 'B'), 0)
+                    UNION ALL
+                    SELECT
+                        'duplicate_key',
+                        record_key_text,
+                        'A vs B',
+                        NULL::BIGINT,
+                        record_a,
+                        record_b,
+                        count_a,
+                        count_b,
+                        'record_mismatch'
+                    FROM duplicate_hash_findings
+                    UNION ALL
+                    SELECT
+                        comparison_type,
+                        record_key_text,
+                        NULL::VARCHAR,
+                        NULL::BIGINT,
+                        record_a,
+                        record_b,
+                        NULL::BIGINT,
+                        NULL::BIGINT,
+                        'record'
+                    FROM record_findings
                     ORDER BY comparison_type, record_key_text, side, detail
                     {limit_clause}
                     """
@@ -949,8 +971,8 @@ class DuckDBStore:
                     rows = connection.execute(
                         """
                         SELECT
-                            comparison_type, record_key, side, record_count,
-                            value_a, value_b, detail
+                            comparison_type, record_key_text, side, record_count,
+                            record_a, record_b, count_a, count_b, detail
                         FROM record_comparison_findings
                         ORDER BY comparison_type, record_key_text, side, detail
                         LIMIT ? OFFSET ?
@@ -960,24 +982,45 @@ class DuckDBStore:
                     if not rows:
                         break
                     offset += len(rows)
+                    record_ids = {
+                        int(record_id)
+                        for row in rows
+                        for record_id in (row[4], row[5])
+                        if record_id is not None
+                    }
+                    payloads: dict[int, Any] = {}
+                    if record_ids:
+                        placeholders = ", ".join("?" for _ in record_ids)
+                        payload_rows = connection.execute(
+                            f"""
+                            SELECT record_id, payload
+                            FROM comparison_record_payloads
+                            WHERE record_id IN ({placeholders})
+                            """,
+                            list(record_ids),
+                        ).fetchall()
+                        payloads = {
+                            int(record_id): (
+                                json.loads(payload) if isinstance(payload, str) else payload
+                            )
+                            for record_id, payload in payload_rows
+                        }
                     for (
                         comparison_type,
-                        record_key,
+                        record_key_text,
                         side,
                         record_count,
-                        value_a,
-                        value_b,
+                        record_a,
+                        record_b,
+                        count_a,
+                        count_b,
                         detail,
                     ) in rows:
                         if cancellation_check is not None:
                             cancellation_check()
-                        key = json.loads(record_key) if isinstance(record_key, str) else record_key
+                        key = json.loads(record_key_text)
                         key_text = _serialize_json(key)
                         if comparison_type == ComparisonType.DUPLICATE_KEY.value:
-                            if isinstance(value_a, str):
-                                value_a = json.loads(value_a)
-                            if isinstance(value_b, str):
-                                value_b = json.loads(value_b)
                             if detail == "duplicate_warning":
                                 message = (
                                     f"Duplicate record key appears {record_count} times in "
@@ -987,19 +1030,35 @@ class DuckDBStore:
                                 value_a = {"key": key, "count": record_count}
                                 value_b = None
                             elif detail == "group_size":
-                                count_a = value_a["record_count"]
-                                count_b = value_b["record_count"]
                                 message = (
                                     f"Duplicate-key group size differs: file A has {count_a}, "
                                     f"file B has {count_b}."
                                 )
                                 severity = Severity.ERROR
+                                value_a = {"record_count": count_a}
+                                value_b = {"record_count": count_b}
                             else:
                                 message = (
                                     "Duplicate-key record set differs "
                                     "(compared order-insensitively)."
                                 )
                                 severity = Severity.ERROR
+                                value_a = (
+                                    None
+                                    if record_a is None
+                                    else {
+                                        "record_value": payloads[int(record_a)],
+                                        "count": count_a,
+                                    }
+                                )
+                                value_b = (
+                                    None
+                                    if record_b is None
+                                    else {
+                                        "record_value": payloads[int(record_b)],
+                                        "count": count_b,
+                                    }
+                                )
                             yield Difference(
                                 comparison_type=ComparisonType.DUPLICATE_KEY,
                                 location=f"side={side} key={key_text}",
@@ -1010,10 +1069,8 @@ class DuckDBStore:
                             )
                             continue
                         category = ComparisonType(comparison_type)
-                        if isinstance(value_a, str):
-                            value_a = json.loads(value_a)
-                        if isinstance(value_b, str):
-                            value_b = json.loads(value_b)
+                        value_a = None if record_a is None else payloads[int(record_a)]
+                        value_b = None if record_b is None else payloads[int(record_b)]
                         if (
                             category is ComparisonType.UPDATE
                             and comparison_rules is not None
@@ -1038,23 +1095,59 @@ class DuckDBStore:
                 connection.execute("DROP TABLE IF EXISTS record_comparison_findings")
 
     def _insert_record_batch(
-        self, batch: list[tuple[str, str | None, str | None, str, str | None]]
+        self, batch: list[tuple[str, str | None, str | None, str, str, str | None]]
     ) -> None:
         connection = self._require_connection()
         connection.execute("BEGIN TRANSACTION")
-        appender = connection.appender(
-            "comparison_records",
-            columns=[
-                "side",
-                "record_key",
-                "record_key_text",
-                "payload",
-                "comparison_payload",
-            ],
-        )
         try:
-            appender.append_rows(batch)
-            appender.flush()
+            record_ids = [
+                int(row[0])
+                for row in connection.execute(
+                    "SELECT nextval('record_id_sequence') FROM range(?)", [len(batch)]
+                ).fetchall()
+            ]
+            record_appender = connection.appender(
+                "comparison_records",
+                columns=[
+                    "record_id",
+                    "side",
+                    "record_key",
+                    "record_key_text",
+                    "row_hash",
+                ],
+            )
+            record_appender.append_rows(
+                [
+                    (record_id, side, record_key, record_key_text, row_hash)
+                    for record_id, (
+                        side,
+                        record_key,
+                        record_key_text,
+                        row_hash,
+                        _payload,
+                        _comparison_payload,
+                    ) in zip(record_ids, batch, strict=True)
+                ]
+            )
+            record_appender.flush()
+            payload_appender = connection.appender(
+                "comparison_record_payloads",
+                columns=["record_id", "payload", "comparison_payload"],
+            )
+            payload_appender.append_rows(
+                [
+                    (record_id, payload, comparison_payload)
+                    for record_id, (
+                        _side,
+                        _record_key,
+                        _record_key_text,
+                        _row_hash,
+                        payload,
+                        comparison_payload,
+                    ) in zip(record_ids, batch, strict=True)
+                ]
+            )
+            payload_appender.flush()
             connection.execute("COMMIT")
         except Exception:
             connection.execute("ROLLBACK")
@@ -1112,20 +1205,40 @@ class DuckDBStore:
                 )
                 payload_json = f"to_json(struct_pack({payload_parts}))"
                 force_not_null = "[" + ", ".join(quote_literal(column) for column in columns) + "]"
-                query = f"""
-                    INSERT INTO comparison_records
-                        (side, record_key, record_key_text, payload, comparison_payload)
-                    SELECT ?::VARCHAR, {key_json}, CAST({key_json} AS VARCHAR),
-                        {payload_json}, NULL::JSON
-                    FROM read_csv(
-                        ?, header = true, all_varchar = true, auto_detect = true,
-                        force_not_null = {force_not_null}
-                    )
-                """
                 before_count = self.count_records(side)
                 connection.execute("BEGIN TRANSACTION")
                 try:
-                    connection.execute(query, [side.value, str(path)])
+                    connection.execute(
+                        f"""
+                        CREATE TEMP TABLE csv_record_staging AS
+                        SELECT nextval('record_id_sequence') AS record_id,
+                            ?::VARCHAR AS side,
+                            {key_json} AS record_key,
+                            CAST({key_json} AS VARCHAR) AS record_key_text,
+                            {payload_json} AS payload,
+                            sha256(CAST({payload_json} AS VARCHAR)) AS row_hash
+                        FROM read_csv(
+                            ?, header = true, all_varchar = true, auto_detect = true,
+                            force_not_null = {force_not_null}
+                        )
+                        """,
+                        [side.value, str(path)],
+                    )
+                    connection.execute(
+                        """
+                        INSERT INTO comparison_records
+                            (record_id, side, record_key, record_key_text, row_hash)
+                        SELECT record_id, side, record_key, record_key_text, row_hash
+                        FROM csv_record_staging
+                        """
+                    )
+                    connection.execute(
+                        """
+                        INSERT INTO comparison_record_payloads (record_id, payload)
+                        SELECT record_id, payload FROM csv_record_staging
+                        """
+                    )
+                    connection.execute("DROP TABLE csv_record_staging")
                     connection.execute("COMMIT")
                 except Exception:
                     connection.execute("ROLLBACK")
@@ -1173,15 +1286,19 @@ class DuckDBStore:
                 if side is None:
                     cursor = connection.execute(
                         """
-                        SELECT record_id, side, record_key, payload
-                        FROM comparison_records ORDER BY record_id
+                        SELECT r.record_id, r.side, r.record_key, p.payload
+                        FROM comparison_records r
+                        JOIN comparison_record_payloads p USING (record_id)
+                        ORDER BY r.record_id
                         """
                     )
                 else:
                     cursor = connection.execute(
                         """
-                        SELECT record_id, side, record_key, payload
-                        FROM comparison_records WHERE side = ? ORDER BY record_id
+                        SELECT r.record_id, r.side, r.record_key, p.payload
+                        FROM comparison_records r
+                        JOIN comparison_record_payloads p USING (record_id)
+                        WHERE r.side = ? ORDER BY r.record_id
                         """,
                         [side.value],
                     )

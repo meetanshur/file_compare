@@ -72,7 +72,7 @@ metadata. Export downloads are prepared on demand using a disk-spilling buffer.
 | Setting | Default | Meaning |
 | --- | ---: | --- |
 | `chunk_size` | 4 MiB (4,194,304 bytes) | Maximum byte block read from a source at a time. |
-| `max_memory_mb` | 512 MiB per comparison job | Working-memory budget for a job, including buffers, parsers, and DuckDB. |
+| `max_memory_mb` | 1,536 MiB per comparison job | Working-memory budget for a job, including buffers, parsers, and DuckDB. |
 | `duckdb_threads` | 4 per comparison job | DuckDB worker threads; lower values can reduce working-memory pressure. |
 | `max_differences` | 10,000 findings in an in-memory preview | Maximum findings retained for immediate display in application memory. |
 | `max_total_differences` | 1,000,000 findings | Maximum findings persisted per job. `0` means unlimited. |
@@ -105,14 +105,15 @@ process-memory limit. Tests and benchmarks must measure actual peak memory.
 Temporary database files must be kept separate from source files, scoped to a
 job, and cleaned up according to job-retention policy. The database must be
 configured with a memory limit within the job budget and a temporary directory
-with enough free disk space. The job runner assigns DuckDB about 50% of
+with enough free disk space. The job runner assigns DuckDB 60% of
 `max_memory_mb`, disables insertion-order preservation, and defaults to four
 DuckDB threads, leaving the remainder for parsers and buffers. Per-job DuckDB
 spill directories are removed when jobs finish, fail, or are cancelled; the
 results database remains available for UI paging and export. With the default
-512 MiB job budget, a 1 GiB XML comparison is expected to peak around the
-configured 512 MiB process working-memory budget (including DuckDB's 256 MiB
-limit), but this is an estimate, not a measured or hard process-memory ceiling.
+1,536 MiB job budget, a pair totaling about 1 GiB has a DuckDB limit of about
+922 MiB; for two 1 GiB inputs (about 2 GiB total), plan a 3,072 MiB job budget
+and a DuckDB limit of about 1,843 MiB. These are planning estimates, not
+measured or hard process-memory ceilings.
 Since records and findings are persisted in DuckDB, large comparisons can
 require substantial free disk space. If disk space is low or a database write
 fails, fail the job with a clear error; do not silently fall back to storing
@@ -152,13 +153,16 @@ all records or findings in memory.
   order-insensitive multisets: differing group sizes and unmatched record
   occurrences are reported with the key and both sides' record data. Duplicate
   keys are not paired arbitrarily or silently skipped.
+- Record matching keeps only keys, SHA-256 row hashes, and row IDs in its join
+  table. Payload JSON is stored separately and fetched in bounded pages only
+  for inserted, deleted, updated, or duplicate-mismatch rows.
 - Field comparison stores parser values as text alongside their source type.
   JSON number tokens retain their original spelling and JSON scalar categories
   (`string`, `number`, `boolean`, `null`); XLSX values retain the parser's cell
   category (`string`, `number`, `date`, `boolean`, `blank`, or `formula`).
   Each exact, ordered typed row is SHA-256 hashed as it is streamed into
-  DuckDB; SQL joins matching keys and reads individual field values only for
-  rows whose hashes differ. Comparison rules such as ignored fields,
+  DuckDB; its key/hash table is narrow, while text values are stored separately
+  and read only for rows whose hashes differ. Comparison rules such as ignored fields,
   null-versus-empty, case, and whitespace are applied after that raw row hash,
   so they cannot conceal changes from the field comparison.
 - Reconciliation counts records as they are parsed and accumulates configured
@@ -173,7 +177,8 @@ all records or findings in memory.
   `numeric_tolerance` defaults to zero (exact comparison) and suppresses
   aggregate differences at or below its configured threshold. Records are
   processed in bounded batches of 1,000, so working memory is bounded by the
-  batch and number of distinct currencies, not total input rows.
+  batch and number of distinct currencies, not total input rows. Reconciliation
+  streams parser records directly and does not store or join full row payloads.
 - JSON array values and YAML documents are materialized one value/document at
   a time; JSON Lines and plain text are processed one line at a time. Fixed-
   width parsing requires configured field widths. Bound the largest record or

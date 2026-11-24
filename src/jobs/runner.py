@@ -210,7 +210,7 @@ class ComparisonJobRunner:
             state.started_monotonic = time.monotonic()
 
         database_path = self.database_directory / f"{state.job_id}.duckdb"
-        duckdb_memory_mb = max(1, state.config.max_memory_mb // 2)
+        duckdb_memory_mb = max(1, state.config.max_memory_mb * 3 // 5)
 
         try:
             with DuckDBStore(

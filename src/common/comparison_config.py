@@ -90,7 +90,7 @@ class ComparisonConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    max_memory_mb: int = Field(default=512, gt=0)
+    max_memory_mb: int = Field(default=1536, gt=0)
     duckdb_threads: int = Field(default=4, gt=0)
     max_total_differences: int = Field(default=1_000_000, ge=0)
     levels: ComparisonLevels = Field(default_factory=ComparisonLevels)

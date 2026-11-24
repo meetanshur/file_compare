@@ -13,7 +13,7 @@ from jobs.runner import (
 from storage.duckdb_store import StorageError
 
 
-def test_job_uses_half_of_configured_memory_for_duckdb(tmp_path) -> None:
+def test_job_uses_sixty_percent_of_configured_memory_for_duckdb(tmp_path) -> None:
     config = ComparisonConfig(max_memory_mb=64, duckdb_threads=2)
 
     def worker(context):
@@ -33,7 +33,7 @@ def test_job_uses_half_of_configured_memory_for_duckdb(tmp_path) -> None:
         snapshot = runner.wait(job_id, timeout=10)
 
     assert snapshot.status is JobStatus.COMPLETED
-    assert snapshot.result[0] == "32.0 MiB"
+    assert snapshot.result[0] == "38.0 MiB"
     assert snapshot.result[1].endswith(f"{job_id}_tmp")
     assert snapshot.result[2:] == (2, False)
     assert not (tmp_path / "jobs" / f"{job_id}_tmp").exists()
