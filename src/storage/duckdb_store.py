@@ -180,6 +180,7 @@ class DuckDBStore:
             CREATE TABLE IF NOT EXISTS comparison_records (
                 record_id BIGINT NOT NULL DEFAULT nextval('record_id_sequence'),
                 side VARCHAR NOT NULL CHECK (side IN ('A', 'B')),
+                record_key JSON,
                 record_key_text VARCHAR,
                 row_hash VARCHAR NOT NULL
             )
@@ -249,6 +250,7 @@ class DuckDBStore:
                 CREATE TABLE comparison_records_narrow (
                     record_id BIGINT NOT NULL,
                     side VARCHAR NOT NULL CHECK (side IN ('A', 'B')),
+                    record_key JSON,
                     record_key_text VARCHAR,
                     row_hash VARCHAR NOT NULL
                 )
@@ -257,8 +259,8 @@ class DuckDBStore:
             connection.execute(
                 """
                 INSERT INTO comparison_records_narrow
-                    (record_id, side, record_key_text, row_hash)
-                SELECT record_id, side,
+                    (record_id, side, record_key, record_key_text, row_hash)
+                SELECT record_id, side, record_key,
                     coalesce(record_key_text, CAST(record_key AS VARCHAR)),
                     sha256(CAST(coalesce(comparison_payload, payload) AS VARCHAR))
                 FROM comparison_records
@@ -542,7 +544,6 @@ class DuckDBStore:
                 columns=[
                     "record_id",
                     "side",
-                    "record_key",
                     "record_key_text",
                     "row_hash",
                 ],
@@ -1095,7 +1096,7 @@ class DuckDBStore:
                 connection.execute("DROP TABLE IF EXISTS record_comparison_findings")
 
     def _insert_record_batch(
-        self, batch: list[tuple[str, str | None, str | None, str, str, str | None]]
+        self, batch: list[tuple[str, str | None, str, str, str | None]]
     ) -> None:
         connection = self._require_connection()
         connection.execute("BEGIN TRANSACTION")
@@ -1118,10 +1119,9 @@ class DuckDBStore:
             )
             record_appender.append_rows(
                 [
-                    (record_id, side, record_key, record_key_text, row_hash)
+                    (record_id, side, record_key_text, record_key_text, row_hash)
                     for record_id, (
                         side,
-                        record_key,
                         record_key_text,
                         row_hash,
                         _payload,
@@ -1139,7 +1139,6 @@ class DuckDBStore:
                     (record_id, payload, comparison_payload)
                     for record_id, (
                         _side,
-                        _record_key,
                         _record_key_text,
                         _row_hash,
                         payload,
