@@ -118,6 +118,7 @@ def test_running_job_can_be_cancelled_cooperatively(tmp_path) -> None:
     release = threading.Event()
 
     def worker(context):
+        assert context.store.temp_directory.is_dir()
         started.set()
         assert release.wait(timeout=10)
         context.raise_if_cancelled()

@@ -64,6 +64,18 @@ def test_config_rejects_negative_tolerance_and_unknown_fields() -> None:
         ReconciliationRules(amount_field="amount")
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("max_total_differences", -1),
+        ("duckdb_threads", 0),
+    ],
+)
+def test_config_rejects_invalid_comparison_limits(field: str, value: int) -> None:
+    with pytest.raises(ValidationError):
+        ComparisonConfig(**{field: value})
+
+
 def test_result_models_represent_findings_and_aggregate_counts() -> None:
     finding = Difference(
         comparison_type=ComparisonType.UPDATE,

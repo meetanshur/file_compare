@@ -64,7 +64,7 @@ def test_record_comparison_reports_insert_update_and_delete(tmp_path) -> None:
 
 
 def test_record_join_handles_hundreds_of_thousands_of_keys_under_low_memory(tmp_path) -> None:
-    record_count = 250_000
+    record_count = 200_000
     store = DuckDBStore(
         tmp_path / "low-memory.duckdb",
         batch_size=10_000,

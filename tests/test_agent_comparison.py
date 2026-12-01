@@ -244,6 +244,28 @@ def test_llm_failure_keeps_deterministic_comparison_result(tmp_path) -> None:
     assert result.explanation_error == "provider_AgentProviderError"
 
 
+def test_binary_sources_skip_record_comparison_with_warning(tmp_path) -> None:
+    agent = ComparisonAgent(
+        _FailingProvider(),
+        config=AgentConfig(enable_config_proposals=False),
+    )
+    comparison_config = ComparisonConfig(
+        levels=_levels(records=True, fields=True),
+        record_key=["id"],
+    )
+
+    with DuckDBStore(tmp_path / "unsupported-format.duckdb") as store:
+        result = agent.compare(
+            _JobContext(comparison_config, store),
+            _source("file:///a.bin", "a.bin", b"\x00\x01\x02"),
+            _source("file:///b.bin", "b.bin", b"\x00\x01\x02"),
+        )
+
+    assert result.detections["A"].file_format is FileFormat.BINARY
+    assert "run_record_comparison" not in result.tool_names
+    assert any("a parser is unavailable" in warning for warning in result.warnings)
+
+
 def test_invalid_or_unverifiable_citations_make_explanation_unavailable(tmp_path) -> None:
     provider = _FakeProvider(_explanation(finding_ids=[999]))
     agent = ComparisonAgent(provider, config=AgentConfig(enable_config_proposals=False))
