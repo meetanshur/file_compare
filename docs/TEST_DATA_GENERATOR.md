@@ -27,7 +27,7 @@ one delete. Files are written incrementally in bounded chunks and each output
 file has exactly the requested size. Large sizes require corresponding free
 disk space for all generated files.
 
-## Benchmark current streaming engine
+## Ingestion-only benchmark
 
 After generating fixtures, benchmark streaming XML or CSV record parsing and
 DuckDB ingestion. The benchmark hashes both inputs, checks their exact size and
@@ -49,10 +49,25 @@ batches by default. Record comparison uses DuckDB joins without a record-key
 ART index. The benchmark reports the Python parser-only pass, hash time,
 ingestion time, XML parse/storage estimates, and peak process memory. For
 CSV, native parsing and insertion occur together inside DuckDB and are reported
-as one time. This step benchmarks parsing and storage only;
-`difference_comparison_performed` is false because record comparison joins
-are implemented in a later step. Manifest difference counts are reported but
-not claimed as validated by the benchmark.
+as one time. This command benchmarks parsing and storage only;
+`difference_comparison_performed` is false. Manifest difference counts are
+reported but not claimed as validated by this ingestion benchmark. Use
+`tools.benchmark` below for a headless end-to-end comparison.
+
+## Benchmarks
+
+| Scope | Format | Input size | Result | Elapsed | Peak process memory |
+| --- | --- | ---: | --- | ---: | ---: |
+| Ingestion-only local benchmark, two files | CSV | 200 MB total | Measured | 3.97 s | 334 MiB |
+| Ingestion-only local benchmark, two files | XML | 200 MB total | Measured | 7.44 s | 306 MiB |
+| Streamlit UI validation | XML | 100 MB per file | Passed | Not recorded | Not recorded |
+| Streamlit UI validation | XML | 1 GiB per file | Passed | Not recorded | Not recorded |
+| Full end-to-end comparison | XML and CSV | 2 GB per file | Pending | Pending | Pending |
+
+The ingestion figures below are machine-specific measurements; they are not
+end-to-end comparison results. UI validation timings and peak memory were not
+recorded. Leave 2 GB results pending until a run has completed and its report
+is available.
 
 ### 100 MB ingestion profile and optimized baseline
 
@@ -86,3 +101,52 @@ process-memory budget on this machine. These are machine-specific ingestion
 measurements, not end-to-end comparison results or proof of behavior at 1 GiB
 and 2 GiB. Re-run on the target machine and retain each JSON report for
 comparable measurements.
+
+## Generate and compare 2 GB fixtures
+
+From the repository root, generate a 2 GB (2,000,000,000-byte) XML pair and
+its expected-result JSON, then do the same for CSV:
+
+```powershell
+python src\tools\generate_test_files.py --size 2GB --format xml
+python src\tools\generate_test_files.py --size 2GB --format csv
+```
+
+The generator writes both files and a manifest under `.test_data/`. Each
+manifest expects exactly one insert, one update, and one delete. The expected
+files are `.test_data/xml_2GB_expected.json` and
+`.test_data/csv_2GB_expected.json`.
+
+For the XML Streamlit UI test, launch:
+
+```powershell
+streamlit run src/ui/app.py
+```
+
+Use `.test_data\xml_2GB_A.xml` and `.test_data\xml_2GB_B.xml`, select Raw
+bytes, Metadata, XML structure, Records, and Fields, and set the record key
+to `id`. For CSV, use `.test_data\csv_2GB_A.csv` and
+`.test_data\csv_2GB_B.csv`, select Raw bytes, Metadata, Records, and Fields,
+and set the record key to `id`.
+
+Run the headless benchmark against either generated pair and its manifest:
+
+```powershell
+python -m tools.benchmark `
+  --file-a .test_data\xml_2GB_A.xml `
+  --file-b .test_data\xml_2GB_B.xml `
+  --expected .test_data\xml_2GB_expected.json
+
+python -m tools.benchmark `
+  --file-a .test_data\csv_2GB_A.csv `
+  --file-b .test_data\csv_2GB_B.csv `
+  --expected .test_data\csv_2GB_expected.json
+```
+
+The benchmark runs the deterministic comparison without Streamlit or an API
+key, verifies the manifest hashes and expected record changes, reports total
+comparison time, process peak memory, per-level timing, and findings by type,
+and checks source size, modification time, and SHA-256 before and after the
+comparison. It keeps DuckDB databases under
+`.test_data\benchmark_storage\`. The integrity hash scans are outside the
+reported comparison time; peak process memory covers the benchmark process.

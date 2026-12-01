@@ -56,6 +56,22 @@ XML inputs of **100 MB and 1 GiB have passed through the Streamlit UI**. The
 performance or peak-memory claims; actual capacity also depends on the
 configured job budget, record sizes, concurrency, and available disk space.
 
+## Benchmarks
+
+| Scope | Format | Size per file | Result | Elapsed | Peak process memory |
+| --- | --- | ---: | --- | ---: | ---: |
+| Ingestion-only local benchmark | CSV | 100 MB | Measured | 3.97 s for the pair | 334 MiB |
+| Ingestion-only local benchmark | XML | 100 MB | Measured | 7.44 s for the pair | 306 MiB |
+| Streamlit UI validation | XML | 100 MB | Passed | Not recorded | Not recorded |
+| Streamlit UI validation | XML | 1 GiB | Passed | Not recorded | Not recorded |
+| Full 2 GB XML/CSV comparison | XML and CSV | 2 GB | Pending | Pending | Pending |
+
+The ingestion measurements are from the existing machine-specific
+100 MB-per-file benchmark documented in
+[TEST_DATA_GENERATOR.md](docs/TEST_DATA_GENERATOR.md); they are not end-to-end
+comparison timings. UI validation rows have no recorded timing or memory
+measurement. The 2 GB row stays pending until measured results are supplied.
+
 ## Run locally
 
 On Windows, follow [the setup guide](docs/WINDOWS_SETUP.md) for Python,
@@ -69,6 +85,9 @@ streamlit run src/ui/app.py
 For Docker setup and the required input/job volume mounts, see
 [docs/DOCKER.md](docs/DOCKER.md). Security handling is described in
 [docs/SECURITY.md](docs/SECURITY.md).
+
+For 2 GB UI and headless benchmark commands, see
+[TEST_DATA_GENERATOR.md](docs/TEST_DATA_GENERATOR.md).
 
 ## Development docs
 
