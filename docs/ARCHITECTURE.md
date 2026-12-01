@@ -1,8 +1,8 @@
 # Large-file streaming architecture
 
-This document defines the memory and data-flow rules for comparisons. The
-defaults are initial operational limits; later implementation steps must expose
-and validate them as application configuration.
+This document describes the implemented memory and data-flow rules for
+comparisons. Defaults are validated by the application configuration; the
+Streamlit UI exposes selected comparison options through its form.
 
 ## Comparison rules
 
@@ -74,7 +74,7 @@ metadata. Export downloads are prepared on demand using a disk-spilling buffer.
 | `chunk_size` | 4 MiB (4,194,304 bytes) | Maximum byte block read from a source at a time. |
 | `max_memory_mb` | 1,536 MiB per comparison job | Working-memory budget for a job, including buffers, parsers, and DuckDB. |
 | `duckdb_threads` | 4 per comparison job | DuckDB worker threads; lower values can reduce working-memory pressure. |
-| `max_differences` | 10,000 findings in an in-memory preview | Maximum findings retained for immediate display in application memory. |
+| Findings page size | 50 findings | Maximum findings fetched from DuckDB for one UI page; this is not a total-result cap. |
 | `max_total_differences` | 1,000,000 findings | Maximum findings persisted per job. `0` means unlimited. |
 
 These are defaults, not user-file size limits. A comparison must not need to
@@ -95,9 +95,9 @@ process-memory limit. Tests and benchmarks must measure actual peak memory.
    build a complete document tree, list of rows, or dictionary of all records.
 4. Record data and complete findings are written to job-scoped DuckDB tables.
    Record matching uses database joins rather than unbounded Python maps.
-5. UI pages and exports read bounded result batches from DuckDB. A UI preview
-   may show at most `max_differences` findings. Persisted findings are available
-   through pagination and streaming export up to `max_total_differences`.
+5. UI pages and exports read bounded result batches from DuckDB. Each UI page
+   fetches at most 50 findings. Persisted findings are available through
+   pagination and streaming export up to `max_total_differences`.
 6. When the persisted-finding limit is reached, stop comparison early, mark the
    job `truncated`, and clearly report that results are incomplete. Report the
    total finding count when it can be computed without continuing the comparison.
@@ -189,8 +189,8 @@ all records or findings in memory.
 - Bound parser batches, re-synchronization windows, database fetch batches,
   and concurrent jobs so their combined working sets fit within
   `max_memory_mb`.
-- Persist difference detail in DuckDB. `max_differences` limits only the
-  in-memory/display preview and never truncates the comparison. The separate
+- Persist difference detail in DuckDB. UI pagination fetches at most 50
+  findings per page and never truncates the comparison. The separate
   `max_total_differences` limits persisted findings; `0` disables this limit.
   When reached, stop the job and report its `truncated` status clearly. Report
   the total count where possible, and never describe truncated results as
