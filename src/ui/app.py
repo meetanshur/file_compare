@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from uuid import UUID
 
@@ -20,7 +21,7 @@ from common.comparison_config import (
     ReconciliationRules,
     Strictness,
 )
-from common.comparison_result import ComparisonType
+from common.comparison_result import ComparisonType, Difference
 from connectors.local import LocalFileConnector
 from connectors.s3 import S3Connector
 from jobs.runner import ComparisonJobRunner, JobStatus
@@ -150,6 +151,46 @@ def _reset_findings_page() -> None:
     st.session_state["finding_page"] = 1
 
 
+def _display_value(value: object) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, ensure_ascii=False, sort_keys=True)
+    return str(value)
+
+
+def _findings_table_rows(
+    findings: Sequence[tuple[int, Difference]],
+) -> list[dict[str, int | str]]:
+    return [
+        {
+            "ID": finding_id,
+            "Type": finding.comparison_type.value,
+            "Severity": finding.severity.value,
+            "Location": finding.location,
+            "Finding": finding.message,
+            "A": _display_value(finding.value_a),
+            "B": _display_value(finding.value_b),
+        }
+        for finding_id, finding in findings
+    ]
+
+
+def _load_findings_page(
+    store: DuckDBStore,
+    *,
+    comparison_type: ComparisonType | None,
+    page: int,
+) -> list[tuple[int, Difference]]:
+    return list(
+        store.iter_differences_with_ids(
+            comparison_type=comparison_type,
+            offset=(page - 1) * _PAGE_SIZE,
+            limit=_PAGE_SIZE,
+        )
+    )
+
+
 def _render_results(job_id: UUID, snapshot) -> None:
     result = snapshot.result
     if result is None:
@@ -199,30 +240,18 @@ def _render_results(job_id: UUID, snapshot) -> None:
             step=1,
             key="finding_page",
         )
-        findings = list(
-            store.iter_differences_with_ids(
-                comparison_type=comparison_type,
-                offset=(page - 1) * _PAGE_SIZE,
-                limit=_PAGE_SIZE,
-            )
+        findings = _load_findings_page(
+            store,
+            comparison_type=comparison_type,
+            page=page,
         )
         st.caption(f"Showing {len(findings)} of {total} findings")
         if findings:
             st.dataframe(
-                [
-                    {
-                        "ID": finding_id,
-                        "Type": finding.comparison_type.value,
-                        "Severity": finding.severity.value,
-                        "Location": finding.location,
-                        "Finding": finding.message,
-                        "A": finding.value_a,
-                        "B": finding.value_b,
-                    }
-                    for finding_id, finding in findings
-                ],
-                use_container_width=True,
+                _findings_table_rows(findings),
+                width="stretch",
                 hide_index=True,
+                alt="Comparison findings",
             )
         else:
             st.info("No findings match this filter.")

@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+import json
+
+import pandas as pd
+import pyarrow as pa
+
 from common.comparison_config import Strictness
 from common.comparison_result import ComparisonType, Difference
 from jobs.runner import ComparisonJobRunner, JobStatus
@@ -7,6 +12,8 @@ from ui.app import (
     _COMPARISON_LEVEL_OPTIONS,
     _comparison_config,
     _export_callable,
+    _findings_table_rows,
+    _load_findings_page,
     _record_summary_value,
 )
 
@@ -59,6 +66,85 @@ def test_record_summary_says_not_run_when_record_level_is_disabled() -> None:
     assert _record_summary_value(summary, "inserted") == "not run"
     assert _record_summary_value(summary, "updated") == "not run"
     assert _record_summary_value(summary, "deleted") == "not run"
+
+
+def test_findings_table_rows_convert_mixed_values_to_arrow_compatible_strings() -> None:
+    findings = [
+        (
+            1,
+            Difference(
+                comparison_type=ComparisonType.RAW,
+                location="byte=1",
+                message="raw value",
+                value_a="raw bytes",
+                value_b=None,
+            ),
+        ),
+        (
+            2,
+            Difference(
+                comparison_type=ComparisonType.FIELD,
+                location="key=1 field=value",
+                message="field differs",
+                value_a={"z": "café", "a": 1},
+                value_b=["changed", {"enabled": True}],
+            ),
+        ),
+        (
+            3,
+            Difference(
+                comparison_type=ComparisonType.UPDATE,
+                location="key=2",
+                message="record differs",
+                value_a=7,
+                value_b="scalar",
+            ),
+        ),
+    ]
+
+    rows = _findings_table_rows(findings)
+    table = pa.Table.from_pandas(pd.DataFrame(rows), preserve_index=False)
+
+    assert rows[0]["A"] == "raw bytes"
+    assert rows[0]["B"] == ""
+    assert rows[1]["A"] == json.dumps(
+        {"z": "café", "a": 1},
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    assert rows[1]["B"] == json.dumps(
+        ["changed", {"enabled": True}],
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    assert rows[2]["A"] == "7"
+    assert rows[2]["B"] == "scalar"
+    assert table.num_rows == len(findings)
+
+
+def test_findings_preview_loads_only_the_requested_page() -> None:
+    class PagedStore:
+        def __init__(self) -> None:
+            self.request: tuple[ComparisonType | None, int, int] | None = None
+
+        def iter_differences_with_ids(
+            self,
+            *,
+            comparison_type: ComparisonType | None,
+            offset: int,
+            limit: int,
+        ):
+            self.request = (comparison_type, offset, limit)
+            return iter(())
+
+    store = PagedStore()
+
+    assert _load_findings_page(
+        store,
+        comparison_type=ComparisonType.FIELD,
+        page=2,
+    ) == []
+    assert store.request == (ComparisonType.FIELD, 50, 50)
 
 
 def test_deferred_exports_work_from_a_finished_job_after_rerun(tmp_path, monkeypatch) -> None:
