@@ -36,12 +36,22 @@ Record and field comparisons require a record key.
 
 ## Read-only and large-file behavior
 
-Source files are opened for reading and are never modified. Comparison
-databases and spill files are kept in the job directory, separate from the
-inputs. Parsers and raw comparison process bounded chunks or records rather
-than loading both complete files into memory. DuckDB performs record joins
-under a configured memory limit and can spill intermediate data to disk.
-Allow enough free disk space for the job database and spill files.
+Source files are opened for reading and are never modified. Raw-diff staging,
+the DuckDB job database, and DuckDB spill files use one work directory,
+separate from the inputs. It defaults to `~/.file_compare/jobs` and can be set
+with the comparison config's `work_directory`, the UI's advanced field, or
+`FILE_COMPARE_WORK_DIR` (which takes precedence). Before ingestion, the runner
+checks that the directory's drive has free space for at least 3x the combined
+input sizes. If not, the job is rejected before ingestion with the available
+and required space and a suggestion to select a directory on another drive.
+This estimate is a preflight minimum, not a guarantee of peak disk usage.
+
+Parsers and raw comparison process bounded chunks or records rather than
+loading both complete files into memory. DuckDB performs record joins under a
+configured memory limit and can spill intermediate data to disk. Raw staging
+and DuckDB spill files are removed after success, failure, or cancellation.
+Successful job databases are retained for results paging and export; failed
+and cancelled job databases are removed.
 
 The default per-job `max_memory_mb` budget is 1,536 MiB; the job runner assigns
 60% of that budget to DuckDB. This is an application budget, not a hard

@@ -38,6 +38,18 @@ def test_ui_config_applies_selected_levels_and_preset() -> None:
     assert config.reconciliation_rules.amount_field == "amount"
 
 
+def test_ui_config_accepts_optional_work_directory(tmp_path) -> None:
+    work_directory = tmp_path / "work"
+
+    config = _comparison_config(
+        ["Raw bytes"],
+        "strict",
+        work_directory=str(work_directory),
+    )
+
+    assert config.work_directory == work_directory
+
+
 def test_ui_exposes_all_comparison_levels_and_record_keys_as_xml_attributes() -> None:
     assert _COMPARISON_LEVEL_OPTIONS == (
         "Raw bytes",

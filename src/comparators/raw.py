@@ -232,6 +232,7 @@ class RawComparator:
         source_b: BinaryIO,
         *,
         cancellation_check: Callable[[], None] | None = None,
+        staging_directory: str | Path | None = None,
     ) -> RawComparisonResult:
         """Hash and stage sources, then return a lazy stream of raw edit findings.
 
@@ -248,6 +249,7 @@ class RawComparator:
                 self.encoding_a,
                 self.filename_a,
                 cancellation_check,
+                staging_directory,
             )
             prepared_b = _prepare_source(
                 source_b,
@@ -256,6 +258,7 @@ class RawComparator:
                 self.encoding_b,
                 self.filename_b,
                 cancellation_check,
+                staging_directory,
             )
             if prepared_a.size == prepared_b.size and prepared_a.sha256 == prepared_b.sha256:
                 checksums_a = _checksum_values(prepared_a)
@@ -404,8 +407,9 @@ def _prepare_source(
     encoding_override: str | None,
     filename: str | None,
     cancellation_check: Callable[[], None] | None,
+    staging_directory: str | Path | None,
 ) -> _PreparedSource:
-    staged = tempfile.TemporaryFile(mode="w+b")
+    staged = tempfile.TemporaryFile(mode="w+b", dir=staging_directory)
     digest = hashlib.sha256()
     md5_digest = hashlib.md5(usedforsecurity=False)
     size = 0

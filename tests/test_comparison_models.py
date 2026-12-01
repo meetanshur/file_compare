@@ -53,6 +53,19 @@ def test_load_json_config(tmp_path) -> None:
     assert config.ignore_fields == ["timestamp"]
 
 
+def test_comparison_config_loads_work_directory_from_file(tmp_path) -> None:
+    config_path = tmp_path / "comparison.json"
+    work_directory = tmp_path / "comparison-work"
+    config_path.write_text(
+        json.dumps({"work_directory": str(work_directory)}),
+        encoding="utf-8",
+    )
+
+    config = load_comparison_config(config_path)
+
+    assert config.work_directory == work_directory
+
+
 def test_config_rejects_negative_tolerance_and_unknown_fields() -> None:
     with pytest.raises(ValidationError):
         ComparisonConfig(numeric_tolerance=Decimal("-0.01"))

@@ -1,4 +1,5 @@
 import threading
+from types import SimpleNamespace
 
 import duckdb
 import pytest
@@ -7,6 +8,7 @@ from common.comparison_config import ComparisonConfig
 from common.comparison_result import ComparisonType, Difference
 from jobs.runner import (
     ComparisonJobRunner,
+    InsufficientWorkDirectorySpaceError,
     JobCapacityError,
     JobStatus,
 )
@@ -74,10 +76,12 @@ def test_job_failure_is_visible_in_status(tmp_path) -> None:
     with ComparisonJobRunner(tmp_path / "jobs", max_workers=1) as runner:
         job_id = runner.submit(worker)
         snapshot = runner.wait(job_id, timeout=10)
+        database_path = runner.database_path(job_id)
 
     assert snapshot.status is JobStatus.FAILED
     assert snapshot.error == "comparison failed"
     assert not (tmp_path / "jobs" / f"{job_id}_tmp").exists()
+    assert not database_path.exists()
 
 
 def test_job_error_includes_and_logs_original_duckdb_error(tmp_path, caplog) -> None:
@@ -129,9 +133,76 @@ def test_running_job_can_be_cancelled_cooperatively(tmp_path) -> None:
         runner.cancel(job_id)
         release.set()
         snapshot = runner.wait(job_id, timeout=10)
+        database_path = runner.database_path(job_id)
 
     assert snapshot.status is JobStatus.CANCELLED
     assert not (tmp_path / "jobs" / f"{job_id}_tmp").exists()
+    assert not database_path.exists()
+
+
+def test_preflight_rejects_insufficient_work_directory_space(tmp_path, monkeypatch) -> None:
+    work_directory = tmp_path / "configured-work"
+    worker_started = False
+
+    def worker(_context):
+        nonlocal worker_started
+        worker_started = True
+
+    def disk_usage(path):
+        assert path == work_directory.resolve()
+        return SimpleNamespace(free=599)
+
+    monkeypatch.setattr("jobs.runner.shutil.disk_usage", disk_usage)
+    with ComparisonJobRunner(tmp_path / "jobs", max_workers=1) as runner:
+        with pytest.raises(InsufficientWorkDirectorySpaceError) as error:
+            runner.submit(
+                worker,
+                config=ComparisonConfig(work_directory=work_directory),
+                source_sizes_bytes=(100, 100),
+            )
+
+    message = str(error.value)
+    assert str(work_directory.resolve()) in message
+    assert "599 bytes available" in message
+    assert "600 bytes required" in message
+    assert "FILE_COMPARE_WORK_DIR" in message
+    assert worker_started is False
+
+
+def test_job_uses_configured_work_directory_and_retains_success_database(tmp_path) -> None:
+    work_directory = tmp_path / "configured-work"
+
+    def worker(context):
+        assert context.work_directory == work_directory.resolve()
+        assert context.store.database_path.parent == work_directory.resolve()
+        assert context.store.temp_directory.parent == work_directory.resolve()
+
+    with ComparisonJobRunner(tmp_path / "default-jobs", max_workers=1) as runner:
+        job_id = runner.submit(worker, config=ComparisonConfig(work_directory=work_directory))
+        snapshot = runner.wait(job_id, timeout=10)
+        database_path = runner.database_path(job_id)
+
+    assert snapshot.status is JobStatus.COMPLETED
+    assert database_path.exists()
+    assert not (work_directory / f"{job_id}_tmp").exists()
+
+
+def test_work_directory_environment_variable_overrides_config(tmp_path, monkeypatch) -> None:
+    work_directory = tmp_path / "environment-work"
+    monkeypatch.setenv("FILE_COMPARE_WORK_DIR", str(work_directory))
+
+    def worker(context):
+        assert context.work_directory == work_directory.resolve()
+        assert context.store.database_path.parent == work_directory.resolve()
+
+    with ComparisonJobRunner(tmp_path / "default-jobs", max_workers=1) as runner:
+        job_id = runner.submit(
+            worker,
+            config=ComparisonConfig(work_directory=tmp_path / "config-work"),
+        )
+        snapshot = runner.wait(job_id, timeout=10)
+
+    assert snapshot.status is JobStatus.COMPLETED
 
 
 def test_runner_rejects_jobs_above_capacity(tmp_path) -> None:

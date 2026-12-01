@@ -8,6 +8,7 @@ from collections.abc import Callable
 from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from enum import StrEnum
+from pathlib import Path
 from typing import Any, BinaryIO, Literal
 from uuid import UUID, uuid4
 
@@ -167,6 +168,10 @@ class ComparisonAgent:
                 source_b,
             ),
             config=comparison_config,
+            source_sizes_bytes=(
+                source_a.metadata.size_bytes,
+                source_b.metadata.size_bytes,
+            ),
         )
 
     def detect_format(
@@ -288,7 +293,12 @@ class ComparisonAgent:
             context.report_progress(stage, progress_total)
             if tool_name == "run_raw_comparison":
                 raw_result = self._run_raw(
-                    store, source_a, source_b, cancellation_check, compare_config
+                    store,
+                    source_a,
+                    source_b,
+                    cancellation_check,
+                    compare_config,
+                    context.work_directory,
                 )
             elif tool_name == "run_metadata_comparison":
                 self._run_metadata(store, source_a, source_b, raw_result, cancellation_check)
@@ -468,6 +478,7 @@ class ComparisonAgent:
         source_b: ComparisonSource,
         cancellation_check,
         config: ComparisonConfig,
+        staging_directory: str | Path | None,
     ) -> RawComparisonResult:
         comparator = self.raw_comparator
         if comparator.max_total_differences != config.max_total_differences:
@@ -490,6 +501,7 @@ class ComparisonAgent:
                 stream_a,
                 stream_b,
                 cancellation_check=cancellation_check,
+                staging_directory=staging_directory,
             )
         with result:
             store.insert_differences(

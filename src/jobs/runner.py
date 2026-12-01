@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import shutil
 import threading
 import time
 from collections.abc import Callable
@@ -14,7 +15,11 @@ from pathlib import Path
 from typing import Any, TypeVar
 from uuid import UUID, uuid4
 
-from common.comparison_config import ComparisonConfig
+from common.comparison_config import (
+    WORK_DIRECTORY_ENV,
+    ComparisonConfig,
+    resolve_work_directory,
+)
 from storage.duckdb_store import DuckDBStore
 
 logger = logging.getLogger(__name__)
@@ -40,6 +45,10 @@ class JobCapacityError(RuntimeError):
 
 class JobNotFoundError(KeyError):
     """No job with the requested identifier exists in this runner."""
+
+
+class InsufficientWorkDirectorySpaceError(ValueError):
+    """The selected work directory cannot hold the estimated comparison data."""
 
 
 class JobCancelledError(Exception):
@@ -91,10 +100,12 @@ class ComparisonJobContext:
         store: DuckDBStore,
         cancel_event: threading.Event,
         report_progress: Callable[[int, int | None], None],
+        work_directory: Path | None = None,
     ) -> None:
         self.job_id = job_id
         self.config = config
         self.store = store
+        self.work_directory = work_directory
         self._cancel_event = cancel_event
         self._report_progress = report_progress
 
@@ -124,7 +135,7 @@ class ComparisonJobRunner:
         if max_active_jobs < max_workers:
             raise ValueError("max_active_jobs must be at least max_workers")
 
-        self.database_directory = Path(database_directory)
+        self.database_directory = resolve_work_directory(None, database_directory)
         self.database_directory.mkdir(parents=True, exist_ok=True)
         self.max_active_jobs = max_active_jobs
         self._executor = ThreadPoolExecutor(
@@ -133,6 +144,7 @@ class ComparisonJobRunner:
         )
         self._lock = threading.RLock()
         self._jobs: dict[UUID, _JobState] = {}
+        self._database_paths: dict[UUID, Path] = {}
         self._closed = False
 
     def submit(
@@ -140,12 +152,17 @@ class ComparisonJobRunner:
         worker: JobWorker[JobResult],
         *,
         config: ComparisonConfig | None = None,
+        source_sizes_bytes: tuple[int | None, int | None] | None = None,
     ) -> UUID:
         """Submit a worker and immediately return its job identifier."""
         if not callable(worker):
             raise TypeError("worker must be callable")
 
         job_config = (config if config is not None else ComparisonConfig()).model_copy(deep=True)
+        work_directory = resolve_work_directory(
+            job_config.work_directory,
+            self.database_directory,
+        )
         with self._lock:
             if self._closed:
                 raise RuntimeError("Comparison job runner is shut down")
@@ -156,11 +173,47 @@ class ComparisonJobRunner:
             if active_count >= self.max_active_jobs:
                 raise JobCapacityError("The maximum number of active comparison jobs was reached")
 
+            self._preflight_work_directory(work_directory, source_sizes_bytes)
             job_id = uuid4()
             state = _JobState(job_id=job_id, config=job_config, worker=worker)
+            self._database_paths[job_id] = work_directory / f"{job_id}.duckdb"
             self._jobs[job_id] = state
             state.future = self._executor.submit(self._execute, state)
             return job_id
+
+    @staticmethod
+    def _preflight_work_directory(
+        work_directory: Path,
+        source_sizes_bytes: tuple[int | None, int | None] | None,
+    ) -> None:
+        work_directory.mkdir(parents=True, exist_ok=True)
+        if source_sizes_bytes is None:
+            return
+        size_a, size_b = source_sizes_bytes
+        if size_a is None or size_b is None:
+            raise ValueError(
+                f"Cannot estimate required free space for work directory '{work_directory}': "
+                "one or both source sizes are unavailable."
+            )
+        if size_a < 0 or size_b < 0:
+            raise ValueError("Source sizes must be zero or greater for work-directory preflight")
+        combined_size = size_a + size_b
+        required_bytes = 3 * combined_size
+        free_bytes = shutil.disk_usage(work_directory).free
+        if free_bytes < required_bytes:
+            raise InsufficientWorkDirectorySpaceError(
+                f"Insufficient free space in work directory '{work_directory}': "
+                f"{free_bytes:,} bytes available; {required_bytes:,} bytes required "
+                "(3x combined input size). "
+                f"Set {WORK_DIRECTORY_ENV} to a directory on another drive."
+            )
+
+    def database_path(self, job_id: UUID) -> Path:
+        """Return the persisted DuckDB path for a known job."""
+        with self._lock:
+            if job_id not in self._database_paths:
+                raise JobNotFoundError(str(job_id))
+            return self._database_paths[job_id]
 
     def get_job(self, job_id: UUID) -> JobSnapshot:
         """Return a consistent snapshot of a known job."""
@@ -209,7 +262,7 @@ class ComparisonJobRunner:
             state.started_at = datetime.now(UTC)
             state.started_monotonic = time.monotonic()
 
-        database_path = self.database_directory / f"{state.job_id}.duckdb"
+        database_path = self._database_paths[state.job_id]
         duckdb_memory_mb = max(1, state.config.max_memory_mb * 3 // 5)
 
         try:
@@ -227,6 +280,7 @@ class ComparisonJobRunner:
                     store,
                     state.cancel_event,
                     lambda rows, total: self._update_progress(state, rows, total),
+                    database_path.parent,
                 )
                 result = state.worker(context)
                 context.raise_if_cancelled()
@@ -236,20 +290,49 @@ class ComparisonJobRunner:
                 state.status = final_status
                 state.finished_at = datetime.now(UTC)
         except JobCancelledError:
+            cleanup_error = self._cleanup_job_files(database_path)
             with self._lock:
                 state.status = JobStatus.CANCELLED
+                if cleanup_error is not None:
+                    state.error = (
+                        f"Comparison was cancelled, but job-file cleanup failed: {cleanup_error}"
+                    )
                 state.finished_at = datetime.now(UTC)
         except Exception as exc:
             logger.exception("Comparison job %s failed", state.job_id)
+            cleanup_error = self._cleanup_job_files(database_path)
             user_error = str(exc) or type(exc).__name__
             cause = exc.__cause__
             if cause is not None:
                 cause_message = str(cause) or type(cause).__name__
                 user_error = f"{user_error} (caused by: {cause_message})"
+            if cleanup_error is not None:
+                user_error = f"{user_error} (job-file cleanup failed: {cleanup_error})"
             with self._lock:
                 state.status = JobStatus.FAILED
                 state.error = user_error
                 state.finished_at = datetime.now(UTC)
+
+    @staticmethod
+    def _cleanup_job_files(database_path: Path) -> str | None:
+        paths = (
+            database_path.parent / f"{database_path.stem}_tmp",
+            database_path,
+            Path(f"{database_path}.wal"),
+        )
+        errors: list[str] = []
+        for path in paths:
+            try:
+                if path.is_dir():
+                    shutil.rmtree(path)
+                else:
+                    path.unlink()
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                logger.exception("Could not remove job file %s", path)
+                errors.append(f"{path}: {exc}")
+        return "; ".join(errors) if errors else None
 
     def _update_progress(
         self,

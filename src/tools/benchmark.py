@@ -237,6 +237,10 @@ def run_benchmark(
         job_id = runner.submit(
             worker,
             config=config,
+            source_sizes_bytes=(
+                source_a.metadata.size_bytes,
+                source_b.metadata.size_bytes,
+            ),
         )
         snapshot = runner.wait(job_id)
     total_seconds = time.perf_counter() - comparison_started

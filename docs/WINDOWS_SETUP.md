@@ -26,6 +26,25 @@ The editable development install includes the application dependencies,
 pytest, pytest-cov, and Ruff. No API key is required for deterministic
 comparisons.
 
+## Choose a work directory
+
+Raw-comparison staging, DuckDB job databases, and DuckDB spill files use
+`%USERPROFILE%\.file_compare\jobs` by default. To place them on a drive with
+more free space, set `FILE_COMPARE_WORK_DIR` before starting the UI:
+
+```powershell
+$env:FILE_COMPARE_WORK_DIR = "E:\file-compare-jobs"
+streamlit run src/ui/app.py
+```
+
+The UI also has an optional **Advanced settings** work-directory field. The
+environment variable takes precedence over that field and over the
+`work_directory` value in a comparison config file. Before ingestion, the
+application checks for at least 3x the combined source sizes free on the
+selected drive and rejects the job if there is not enough space. Raw staging
+and spill files are cleaned up after every outcome; successful result
+databases stay available for paging and export.
+
 ## Start the Streamlit UI
 
 ```powershell

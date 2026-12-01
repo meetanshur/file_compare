@@ -16,6 +16,21 @@ finding cap. The job runner configures DuckDB with 60% of the job memory
 budget. The UI displays findings in pages of 50; this page size is not a
 configurable `max_differences` result cap.
 
+`work_directory` optionally selects the directory for raw-comparison staging,
+each job's DuckDB database, and DuckDB spill files. If unset, the default is
+`~/.file_compare/jobs`. The UI exposes the same setting under **Advanced
+settings**. The `FILE_COMPARE_WORK_DIR` environment variable overrides both
+the config-file value and the UI value. Before starting ingestion, the runner
+requires free space equal to at least 3x the combined input sizes on the
+selected directory's drive; otherwise it rejects the job and reports the
+available and required bytes. Set the work directory to a writable location
+on another drive when necessary. This is a conservative preflight estimate,
+not a hard upper bound on disk use.
+
+Raw staging and spill data are removed after every terminal outcome.
+Successful job databases remain available for UI paging and export; job
+databases for failed or cancelled comparisons are removed.
+
 The available rule presets are:
 
 - **strict** (default): preserve parsed values, compare text case-sensitively,
@@ -45,15 +60,18 @@ The Streamlit UI uses the built-in agent defaults and checks
 
 ## Environment variables and `.env.example`
 
-[`.env.example`](../.env.example) contains a blank `OPENAI_API_KEY` entry as a
-template. The application does not automatically load `.env` files. Set the
-variable in the process environment or your deployment's secret manager. For
-PowerShell, set it only for the current session:
+[`.env.example`](../.env.example) contains blank `OPENAI_API_KEY` and
+`FILE_COMPARE_WORK_DIR` entries as templates. The application does not
+automatically load `.env` files. Set variables in the process environment or
+your deployment's secret manager. For PowerShell, set them only for the
+current session:
 
 ```powershell
 $env:OPENAI_API_KEY = "<your-key>"
+$env:FILE_COMPARE_WORK_DIR = "E:\file-compare-jobs"
 streamlit run src/ui/app.py
 ```
 
 Do not paste a real key into source control or an example file. The
 `.env` file is gitignored. Leave the key unset to run without AI features.
+Leave `FILE_COMPARE_WORK_DIR` unset to use the default directory.

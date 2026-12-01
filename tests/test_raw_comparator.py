@@ -4,6 +4,7 @@ import hashlib
 import json
 import random
 import string
+import tempfile
 from io import BytesIO
 from pathlib import Path
 
@@ -305,6 +306,25 @@ def test_raw_comparison_handles_nonseekable_short_read_streams() -> None:
 
     assert max(source_a.requested_sizes) <= 7
     assert max(source_b.requested_sizes) <= 7
+
+
+def test_raw_staging_uses_configured_work_directory(tmp_path, monkeypatch) -> None:
+    original_temporary_file = tempfile.TemporaryFile
+    staging_directories = []
+
+    def tracked_temporary_file(*args, **kwargs):
+        staging_directories.append(Path(kwargs["dir"]))
+        return original_temporary_file(*args, **kwargs)
+
+    monkeypatch.setattr("comparators.raw.tempfile.TemporaryFile", tracked_temporary_file)
+    result = RawComparator().compare(
+        BytesIO(b"before"),
+        BytesIO(b"after"),
+        staging_directory=tmp_path,
+    )
+    list(result)
+
+    assert staging_directories == [tmp_path, tmp_path]
 
 
 @pytest.mark.parametrize(

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from io import BytesIO
+from pathlib import Path
 
 import pytest
 
@@ -54,6 +55,7 @@ class _FailingProvider:
 class _JobContext:
     config: ComparisonConfig
     store: DuckDBStore
+    work_directory: Path | None = None
 
     @staticmethod
     def raise_if_cancelled() -> None:

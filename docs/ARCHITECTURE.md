@@ -102,14 +102,18 @@ process-memory limit. Tests and benchmarks must measure actual peak memory.
    job `truncated`, and clearly report that results are incomplete. Report the
    total finding count when it can be computed without continuing the comparison.
 
-Temporary database files must be kept separate from source files, scoped to a
-job, and cleaned up according to job-retention policy. The database must be
-configured with a memory limit within the job budget and a temporary directory
-with enough free disk space. The job runner assigns DuckDB 60% of
+Raw staging, job databases, and DuckDB spill use a single configurable work
+directory, separate from source files. It defaults to
+`~/.file_compare/jobs`; `FILE_COMPARE_WORK_DIR` overrides the config-file or UI
+value. Before ingestion, the runner requires at least 3x the combined source
+sizes in free space on that drive. This is a preflight estimate, not a hard
+upper bound. Raw staging and spill directories are cleaned up on every
+terminal outcome; successful job databases are retained for paging and export,
+while failed/cancelled databases are removed. The database must be configured
+with a memory limit within the job budget and a temporary directory with
+enough free disk space. The job runner assigns DuckDB 60% of
 `max_memory_mb`, disables insertion-order preservation, and defaults to four
-DuckDB threads, leaving the remainder for parsers and buffers. Per-job DuckDB
-spill directories are removed when jobs finish, fail, or are cancelled; the
-results database remains available for UI paging and export. With the default
+DuckDB threads, leaving the remainder for parsers and buffers. With the default
 1,536 MiB job budget, a pair totaling about 1 GiB has a DuckDB limit of about
 922 MiB; for two 1 GiB inputs (about 2 GiB total), plan a 3,072 MiB job budget
 and a DuckDB limit of about 1,843 MiB. These are planning estimates, not

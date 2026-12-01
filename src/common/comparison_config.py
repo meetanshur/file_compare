@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
@@ -12,6 +13,8 @@ from typing import Any
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+WORK_DIRECTORY_ENV = "FILE_COMPARE_WORK_DIR"
 
 
 class WhitespaceMode(StrEnum):
@@ -92,6 +95,7 @@ class ComparisonConfig(BaseModel):
 
     max_memory_mb: int = Field(default=1536, gt=0)
     duckdb_threads: int = Field(default=4, gt=0)
+    work_directory: Path | None = None
     max_total_differences: int = Field(default=1_000_000, ge=0)
     levels: ComparisonLevels = Field(default_factory=ComparisonLevels)
     record_key: list[str] = Field(default_factory=list)
@@ -149,6 +153,15 @@ class ComparisonConfig(BaseModel):
             if any(character in pattern for character in "*?[") and fnmatchcase(field_name, pattern)
         ]
         return min(matches, default=(0, "", None))[2]
+
+
+def resolve_work_directory(
+    configured_directory: str | Path | None,
+    default_directory: str | Path,
+) -> Path:
+    """Resolve the environment override, config value, or backward-compatible default."""
+    directory = os.environ.get(WORK_DIRECTORY_ENV) or configured_directory or default_directory
+    return Path(directory).expanduser().resolve()
 
 
 def load_comparison_config(path: str | Path) -> ComparisonConfig:

@@ -15,6 +15,7 @@ import streamlit as st
 from agent import AgentConfig, ComparisonAgent, ComparisonSource, create_llm_adapter
 from agent.openai_adapter import AgentProviderError, LLMMessage, LLMResponse
 from common.comparison_config import (
+    WORK_DIRECTORY_ENV,
     ComparisonConfig,
     ComparisonLevels,
     FinancialRules,
@@ -72,6 +73,7 @@ def _comparison_config(
     amount_field: str = "",
     debit_field: str = "",
     credit_field: str = "",
+    work_directory: str = "",
 ) -> ComparisonConfig:
     levels = ComparisonLevels(
         raw="Raw bytes" in level_names,
@@ -100,6 +102,9 @@ def _comparison_config(
         levels=levels,
         strictness=Strictness(preset),
         record_key=[field.strip() for field in record_key.split(",") if field.strip()],
+        work_directory=(
+            Path(work_directory.strip()).expanduser() if work_directory.strip() else None
+        ),
         financial_rules=FinancialRules(
             currency_field=currency,
             amount_field=amount,
@@ -109,7 +114,7 @@ def _comparison_config(
 
 
 def _database_path(job_id: UUID) -> Path:
-    return _runner().database_directory / f"{job_id}.duckdb"
+    return _runner().database_path(job_id)
 
 
 def _record_summary_value(summary: dict[str, int | bool], key: str) -> int | str:
@@ -298,6 +303,15 @@ def main() -> None:
         amount_field = st.text_input("Amount field (if needed)")
         debit_field = st.text_input("Debit field (if needed)")
         credit_field = st.text_input("Credit field (if needed)")
+        with st.expander("Advanced settings"):
+            work_directory = st.text_input(
+                "Work directory (optional)",
+                value=os.environ.get(WORK_DIRECTORY_ENV, ""),
+                help=(
+                    f"{WORK_DIRECTORY_ENV} overrides this field. If blank, the default is "
+                    "~/.file_compare/jobs."
+                ),
+            )
         submitted = st.form_submit_button("Start comparison")
 
     if submitted:
@@ -315,6 +329,7 @@ def main() -> None:
                     amount_field=amount_field,
                     debit_field=debit_field,
                     credit_field=credit_field,
+                    work_directory=work_directory,
                 )
                 agent = ComparisonAgent(_provider())
                 job_id = agent.submit(
@@ -356,6 +371,8 @@ def main() -> None:
         st.error(f"Comparison failed: {snapshot.error or 'unknown error'}")
     elif snapshot.status is JobStatus.CANCELLED:
         st.warning("Comparison was cancelled.")
+        if snapshot.error:
+            st.error(snapshot.error)
     elif snapshot.status in {JobStatus.COMPLETED, JobStatus.TRUNCATED}:
         _render_results(job_id, snapshot)
 
