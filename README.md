@@ -40,10 +40,12 @@ Source files are opened for reading and are never modified. Raw-diff staging,
 the DuckDB job database, and DuckDB spill files use one work directory,
 separate from the inputs. It defaults to `~/.file_compare/jobs` and can be set
 with the comparison config's `work_directory`, the UI's advanced field, or
-`FILE_COMPARE_WORK_DIR` (which takes precedence). Before ingestion, the runner
-checks that the directory's drive has free space for at least 3x the combined
-input sizes. If not, the job is rejected before ingestion with the available
-and required space and a suggestion to select a directory on another drive.
+`FILE_COMPARE_WORK_DIR`. An explicitly configured work directory takes
+precedence over the environment variable; otherwise the environment variable
+sets the default. Before ingestion, the runner checks that the directory's
+drive has free space for at least 3x the combined input sizes. If not, the job
+is rejected before ingestion with the available and required space and a
+suggestion to select a directory on another drive.
 This estimate is a preflight minimum, not a guarantee of peak disk usage.
 
 Parsers and raw comparison process bounded chunks or records rather than

@@ -48,7 +48,9 @@ class _UnavailableProvider:
 
 @st.cache_resource
 def _runner() -> ComparisonJobRunner:
-    database_directory = Path.home() / ".file_compare" / "jobs"
+    database_directory = Path(
+        os.environ.get(WORK_DIRECTORY_ENV) or Path.home() / ".file_compare" / "jobs"
+    )
     return ComparisonJobRunner(database_directory)
 
 
@@ -382,8 +384,8 @@ def main() -> None:
                 "Work directory (optional)",
                 value=os.environ.get(WORK_DIRECTORY_ENV, ""),
                 help=(
-                    f"{WORK_DIRECTORY_ENV} overrides this field. If blank, the default is "
-                    "~/.file_compare/jobs."
+                    f"{WORK_DIRECTORY_ENV} supplies the default directory. A value here takes "
+                    "precedence; if neither is set, the default is ~/.file_compare/jobs."
                 ),
             )
         submitted = st.form_submit_button("Start comparison")

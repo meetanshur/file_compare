@@ -161,8 +161,8 @@ def resolve_work_directory(
     configured_directory: str | Path | None,
     default_directory: str | Path,
 ) -> Path:
-    """Resolve the environment override, config value, or backward-compatible default."""
-    directory = os.environ.get(WORK_DIRECTORY_ENV) or configured_directory or default_directory
+    """Resolve an explicit config directory before the environment or default."""
+    directory = configured_directory or os.environ.get(WORK_DIRECTORY_ENV) or default_directory
     return Path(directory).expanduser().resolve()
 
 

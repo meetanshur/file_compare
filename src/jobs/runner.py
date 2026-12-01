@@ -154,7 +154,7 @@ class ComparisonJobRunner:
         if max_active_jobs < max_workers:
             raise ValueError("max_active_jobs must be at least max_workers")
 
-        self.database_directory = resolve_work_directory(None, database_directory)
+        self.database_directory = Path(database_directory).expanduser().resolve()
         self.database_directory.mkdir(parents=True, exist_ok=True)
         self.max_active_jobs = max_active_jobs
         self._executor = ThreadPoolExecutor(
@@ -180,9 +180,10 @@ class ComparisonJobRunner:
             raise TypeError("worker must be callable")
 
         job_config = (config if config is not None else ComparisonConfig()).model_copy(deep=True)
-        work_directory = resolve_work_directory(
-            job_config.work_directory,
-            self.database_directory,
+        work_directory = (
+            resolve_work_directory(job_config.work_directory, self.database_directory)
+            if job_config.work_directory is not None
+            else self.database_directory
         )
         with self._lock:
             if self._closed:

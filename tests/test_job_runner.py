@@ -190,22 +190,45 @@ def test_job_uses_configured_work_directory_and_retains_success_database(tmp_pat
     assert not (work_directory / f"{job_id}_tmp").exists()
 
 
-def test_work_directory_environment_variable_overrides_config(tmp_path, monkeypatch) -> None:
-    work_directory = tmp_path / "environment-work"
-    monkeypatch.setenv("FILE_COMPARE_WORK_DIR", str(work_directory))
+def test_explicit_work_directories_override_environment_variable(tmp_path, monkeypatch) -> None:
+    environment_directory = tmp_path / "environment-work"
+    runner_directory = tmp_path / "runner-work"
+    configured_directory = tmp_path / "config-work"
+    monkeypatch.setenv("FILE_COMPARE_WORK_DIR", str(environment_directory))
 
     def worker(context):
-        assert context.work_directory == work_directory.resolve()
-        assert context.store.database_path.parent == work_directory.resolve()
+        assert context.work_directory == configured_directory.resolve()
+        assert context.store.database_path.parent == configured_directory.resolve()
 
-    with ComparisonJobRunner(tmp_path / "default-jobs", max_workers=1) as runner:
+    with ComparisonJobRunner(runner_directory, max_workers=1) as runner:
         job_id = runner.submit(
             worker,
-            config=ComparisonConfig(work_directory=tmp_path / "config-work"),
+            config=ComparisonConfig(work_directory=configured_directory),
         )
         snapshot = runner.wait(job_id, timeout=10)
 
     assert snapshot.status is JobStatus.COMPLETED
+    assert (runner_directory / f"{job_id}.duckdb").exists() is False
+    assert (environment_directory / f"{job_id}.duckdb").exists() is False
+    assert (configured_directory / f"{job_id}.duckdb").exists()
+
+
+def test_explicit_runner_directory_overrides_environment_variable(tmp_path, monkeypatch) -> None:
+    environment_directory = tmp_path / "environment-work"
+    runner_directory = tmp_path / "runner-work"
+    monkeypatch.setenv("FILE_COMPARE_WORK_DIR", str(environment_directory))
+
+    def worker(context):
+        assert context.work_directory == runner_directory.resolve()
+        assert context.store.database_path.parent == runner_directory.resolve()
+
+    with ComparisonJobRunner(runner_directory, max_workers=1) as runner:
+        job_id = runner.submit(worker)
+        snapshot = runner.wait(job_id, timeout=10)
+
+    assert snapshot.status is JobStatus.COMPLETED
+    assert (runner_directory / f"{job_id}.duckdb").exists()
+    assert not (environment_directory / f"{job_id}.duckdb").exists()
 
 
 def test_retention_deletes_old_result_and_keeps_new_result(tmp_path, monkeypatch) -> None:
