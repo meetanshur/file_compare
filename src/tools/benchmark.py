@@ -263,9 +263,7 @@ def run_benchmark(
         "files": [path_a.name, path_b.name],
         "total_seconds": total_seconds,
         "peak_process_memory_bytes": _peak_memory_bytes(),
-        "level_timings_seconds": {
-            label: level_timings.get(label) for label, _ in _LEVEL_METHODS
-        },
+        "level_timings_seconds": {label: level_timings.get(label) for label, _ in _LEVEL_METHODS},
         "finding_counts": worker_result["finding_counts"],
         "sources_unchanged": sources_unchanged,
         "truncated": worker_result["truncated"],

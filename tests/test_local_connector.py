@@ -60,8 +60,12 @@ def test_local_connector_streams_empty_file(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("suffix", "payload_a", "payload_b", "key_field"),
     [
-        (".xml", b"<root><record id='1'><value>old</value></record></root>",
-         b"<root><record id='1'><value>new</value></record></root>", "@id"),
+        (
+            ".xml",
+            b"<root><record id='1'><value>old</value></record></root>",
+            b"<root><record id='1'><value>new</value></record></root>",
+            "@id",
+        ),
         (".csv", b"id,value\n1,old\n", b"id,value\n1,new\n", "id"),
     ],
 )

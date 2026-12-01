@@ -79,10 +79,7 @@ def test_record_join_handles_hundreds_of_thousands_of_keys_under_low_memory(tmp_
                 {"id": str(index), "value": "changed" if index == 123 else "same"}
                 for index in range(record_count)
             ),
-            (
-                {"id": str(index), "value": "same"}
-                for index in range(1, record_count + 1)
-            ),
+            ({"id": str(index), "value": "same"} for index in range(1, record_count + 1)),
             key_fields=["id"],
         )
         findings = list(store.iter_differences())

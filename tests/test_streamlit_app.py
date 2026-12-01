@@ -151,11 +151,14 @@ def test_findings_preview_loads_only_the_requested_page() -> None:
 
     store = PagedStore()
 
-    assert _load_findings_page(
-        store,
-        comparison_type=ComparisonType.FIELD,
-        page=2,
-    ) == []
+    assert (
+        _load_findings_page(
+            store,
+            comparison_type=ComparisonType.FIELD,
+            page=2,
+        )
+        == []
+    )
     assert store.request == (ComparisonType.FIELD, 50, 50)
 
 
