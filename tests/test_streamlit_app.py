@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
+from uuid import uuid4
 
 import pandas as pd
 import pyarrow as pa
+from streamlit.testing.v1 import AppTest
 
 from common.comparison_config import Strictness
 from common.comparison_result import ComparisonType, Difference
@@ -192,3 +195,26 @@ def test_deferred_exports_work_from_a_finished_job_after_rerun(tmp_path, monkeyp
         assert '"message":"changed"' in jsonl_data
     finally:
         runner.shutdown()
+
+
+def test_clear_old_results_sidebar_button_requires_confirmation(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("FILE_COMPARE_WORK_DIR", str(tmp_path))
+    monkeypatch.setenv("FILE_COMPARE_RESULT_RETENTION_HOURS", "0")
+    result_path = tmp_path / f"{uuid4()}.duckdb"
+    unknown_path = tmp_path / "keep-this.txt"
+    result_path.write_bytes(b"result database")
+    unknown_path.write_bytes(b"unrelated")
+    app_path = Path(__file__).resolve().parents[1] / "src" / "ui" / "app.py"
+
+    app = AppTest.from_file(str(app_path), default_timeout=10).run()
+
+    assert not app.exception
+    assert app.get_by_key("clear_old_results").disabled
+    assert result_path.exists()
+
+    app.get_by_key("confirm_clear_finished_results").set_value(True).run()
+    app.get_by_key("clear_old_results").click().run()
+
+    assert not result_path.exists()
+    assert unknown_path.exists()
+    assert any("Removed 1 result(s)" in item.value for item in app.success)

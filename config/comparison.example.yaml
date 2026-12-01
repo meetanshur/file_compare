@@ -1,5 +1,6 @@
 max_memory_mb: 512
 max_total_differences: 1000000
+result_retention_hours: 24
 # Optional. FILE_COMPARE_WORK_DIR takes precedence when set.
 # work_directory: 'D:\file_compare_jobs'
 levels:

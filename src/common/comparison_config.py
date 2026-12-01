@@ -15,6 +15,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 WORK_DIRECTORY_ENV = "FILE_COMPARE_WORK_DIR"
+RESULT_RETENTION_ENV = "FILE_COMPARE_RESULT_RETENTION_HOURS"
 
 
 class WhitespaceMode(StrEnum):
@@ -96,6 +97,7 @@ class ComparisonConfig(BaseModel):
     max_memory_mb: int = Field(default=1536, gt=0)
     duckdb_threads: int = Field(default=4, gt=0)
     work_directory: Path | None = None
+    result_retention_hours: int = Field(default=24, ge=0)
     max_total_differences: int = Field(default=1_000_000, ge=0)
     levels: ComparisonLevels = Field(default_factory=ComparisonLevels)
     record_key: list[str] = Field(default_factory=list)
@@ -162,6 +164,20 @@ def resolve_work_directory(
     """Resolve the environment override, config value, or backward-compatible default."""
     directory = os.environ.get(WORK_DIRECTORY_ENV) or configured_directory or default_directory
     return Path(directory).expanduser().resolve()
+
+
+def resolve_result_retention_hours(configured_hours: int) -> int:
+    """Resolve the retention override and reject invalid environment values."""
+    env_value = os.environ.get(RESULT_RETENTION_ENV)
+    if env_value is None or not env_value.strip():
+        return configured_hours
+    try:
+        hours = int(env_value.strip())
+    except ValueError as exc:
+        raise ValueError(f"{RESULT_RETENTION_ENV} must be a non-negative integer") from exc
+    if hours < 0:
+        raise ValueError(f"{RESULT_RETENTION_ENV} must be a non-negative integer")
+    return hours
 
 
 def load_comparison_config(path: str | Path) -> ComparisonConfig:

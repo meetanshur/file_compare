@@ -8,7 +8,7 @@ import tempfile
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import streamlit as st
 
@@ -115,6 +115,61 @@ def _comparison_config(
 
 def _database_path(job_id: UUID) -> Path:
     return _runner().database_path(job_id)
+
+
+def _format_storage_size(size_bytes: int) -> str:
+    if size_bytes >= 1024**3:
+        return f"{size_bytes / 1024**3:.2f} GB"
+    return f"{size_bytes / 1024**2:.2f} MB"
+
+
+def _current_job_id() -> UUID | None:
+    job_id_text = st.session_state.get("comparison_job_id")
+    if not job_id_text:
+        return None
+    try:
+        return UUID(job_id_text)
+    except (TypeError, ValueError):
+        return None
+
+
+def _active_work_directory(runner: ComparisonJobRunner, job_id: UUID | None) -> Path:
+    if job_id is not None:
+        try:
+            return runner.database_path(job_id).parent
+        except KeyError:
+            pass
+    return runner.database_directory
+
+
+def _render_result_cleanup(
+    runner: ComparisonJobRunner,
+    work_directory: Path,
+) -> None:
+    st.sidebar.subheader("Result storage")
+    confirmed = st.sidebar.checkbox(
+        "Confirm clearing finished results",
+        key="confirm_clear_finished_results",
+    )
+    if st.sidebar.button(
+        "Clear old results",
+        key="clear_old_results",
+        disabled=not confirmed,
+    ):
+        report = runner.clear_finished_results(work_directory)
+        st.sidebar.success(
+            f"Removed {report.results_deleted} result(s), freeing "
+            f"{_format_storage_size(report.bytes_freed)}."
+        )
+        for warning in report.warnings:
+            st.sidebar.warning(warning)
+
+    stats = runner.result_storage_stats(work_directory)
+    st.sidebar.caption(str(work_directory))
+    st.sidebar.write(f"Stored results: {stats.result_count}")
+    st.sidebar.write(f"Disk space used: {_format_storage_size(stats.bytes_used)}")
+    for warning in stats.warnings:
+        st.sidebar.warning(warning)
 
 
 def _record_summary_value(summary: dict[str, int | bool], key: str) -> int | str:
@@ -289,6 +344,17 @@ def main() -> None:
     st.title("Dynamic File Comparison")
     st.caption("Compare local files or S3 objects; paths are read by the Streamlit host.")
 
+    runner = _runner()
+    session_id = st.session_state.setdefault("_comparison_ui_session_id", str(uuid4()))
+    current_job_id = _current_job_id()
+    runner.set_displayed_result(session_id, current_job_id)
+    if not st.session_state.get("_result_retention_checked"):
+        cleanup_report = runner.cleanup_expired_results()
+        for warning in cleanup_report.warnings:
+            st.sidebar.warning(warning)
+        st.session_state["_result_retention_checked"] = True
+    _render_result_cleanup(runner, _active_work_directory(runner, current_job_id))
+
     with st.form("comparison"):
         source_a_uri = st.text_input("File A path or S3 URI")
         source_b_uri = st.text_input("File B path or S3 URI")
@@ -333,15 +399,18 @@ def main() -> None:
                 )
                 agent = ComparisonAgent(_provider())
                 job_id = agent.submit(
-                    _runner(),
+                    runner,
                     source_a,
                     source_b,
                     comparison_config=comparison_config,
                 )
                 st.session_state["comparison_job_id"] = str(job_id)
+                runner.set_displayed_result(session_id, job_id)
                 st.session_state.pop("finding_page", None)
             except Exception as exc:
                 st.error(f"Could not start comparison: {exc}")
+            for warning in runner.drain_cleanup_warnings():
+                st.warning(warning)
 
     job_id_text = st.session_state.get("comparison_job_id")
     if not job_id_text:

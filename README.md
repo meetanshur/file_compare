@@ -50,8 +50,13 @@ Parsers and raw comparison process bounded chunks or records rather than
 loading both complete files into memory. DuckDB performs record joins under a
 configured memory limit and can spill intermediate data to disk. Raw staging
 and DuckDB spill files are removed after success, failure, or cancellation.
-Successful job databases are retained for results paging and export; failed
-and cancelled job databases are removed.
+Successful job databases are retained for results paging and export for 24
+hours by default, then automatically removed at app startup and before a new
+job. Set `result_retention_hours` in the comparison config or
+`FILE_COMPARE_RESULT_RETENTION_HOURS` in the environment to change this;
+`0` keeps results forever. The UI also provides a confirmed **Clear old
+results** action that keeps running jobs and results currently displayed in
+any UI session.
 
 The default per-job `max_memory_mb` budget is 1,536 MiB; the job runner assigns
 60% of that budget to DuckDB. This is an application budget, not a hard

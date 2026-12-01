@@ -109,9 +109,12 @@ value. Before ingestion, the runner requires at least 3x the combined source
 sizes in free space on that drive. This is a preflight estimate, not a hard
 upper bound. Raw staging and spill directories are cleaned up on every
 terminal outcome; successful job databases are retained for paging and export,
-while failed/cancelled databases are removed. The database must be configured
-with a memory limit within the job budget and a temporary directory with
-enough free disk space. The job runner assigns DuckDB 60% of
+for 24 hours by default, and are then removed by retention cleanup. Failed and
+cancelled databases are removed. Running jobs and results currently displayed
+in a UI session are protected during cleanup; users can also clear other
+finished results from the UI. The database must be configured with a memory
+limit within the job budget and a temporary directory with enough free disk
+space. The job runner assigns DuckDB 60% of
 `max_memory_mb`, disables insertion-order preservation, and defaults to four
 DuckDB threads, leaving the remainder for parsers and buffers. With the default
 1,536 MiB job budget, a pair totaling about 1 GiB has a DuckDB limit of about

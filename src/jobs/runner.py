@@ -6,7 +6,7 @@ import logging
 import shutil
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -18,6 +18,7 @@ from uuid import UUID, uuid4
 from common.comparison_config import (
     WORK_DIRECTORY_ENV,
     ComparisonConfig,
+    resolve_result_retention_hours,
     resolve_work_directory,
 )
 from storage.duckdb_store import DuckDBStore
@@ -70,6 +71,24 @@ class JobSnapshot:
     eta_seconds: float | None
     result: Any = None
     error: str | None = None
+
+
+@dataclass(frozen=True)
+class ResultStorageStats:
+    """Count and disk usage of recognized job artifacts in one work directory."""
+
+    result_count: int
+    bytes_used: int
+    warnings: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ResultCleanupReport:
+    """Outcome of deleting eligible result databases and temporary directories."""
+
+    results_deleted: int = 0
+    bytes_freed: int = 0
+    warnings: tuple[str, ...] = ()
 
 
 @dataclass
@@ -145,6 +164,8 @@ class ComparisonJobRunner:
         self._lock = threading.RLock()
         self._jobs: dict[UUID, _JobState] = {}
         self._database_paths: dict[UUID, Path] = {}
+        self._displayed_results: dict[str, UUID] = {}
+        self._pending_cleanup_warnings: list[str] = []
         self._closed = False
 
     def submit(
@@ -173,6 +194,11 @@ class ComparisonJobRunner:
             if active_count >= self.max_active_jobs:
                 raise JobCapacityError("The maximum number of active comparison jobs was reached")
 
+            cleanup_report = self.cleanup_expired_results(
+                work_directory,
+                retention_hours=job_config.result_retention_hours,
+            )
+            self._pending_cleanup_warnings.extend(cleanup_report.warnings)
             self._preflight_work_directory(work_directory, source_sizes_bytes)
             job_id = uuid4()
             state = _JobState(job_id=job_id, config=job_config, worker=worker)
@@ -214,6 +240,200 @@ class ComparisonJobRunner:
             if job_id not in self._database_paths:
                 raise JobNotFoundError(str(job_id))
             return self._database_paths[job_id]
+
+    def set_displayed_result(self, session_id: str, job_id: UUID | None) -> None:
+        """Protect the result currently selected by one Streamlit session."""
+        with self._lock:
+            if job_id is None:
+                self._displayed_results.pop(session_id, None)
+            else:
+                self._displayed_results[session_id] = job_id
+
+    def drain_cleanup_warnings(self) -> tuple[str, ...]:
+        """Return and clear warnings collected during automatic retention cleanup."""
+        with self._lock:
+            warnings = tuple(self._pending_cleanup_warnings)
+            self._pending_cleanup_warnings.clear()
+            return warnings
+
+    def result_storage_stats(
+        self,
+        work_directory: str | Path | None = None,
+    ) -> ResultStorageStats:
+        """Return size and count for recognized result artifacts only."""
+        directory = self._normalize_work_directory(work_directory)
+        with self._lock:
+            artifacts, warnings = self._collect_job_artifacts(directory)
+            result_count = 0
+            bytes_used = 0
+            for job_artifacts in artifacts.values():
+                result_count += "database" in job_artifacts
+                for path in job_artifacts.values():
+                    try:
+                        bytes_used += self._artifact_size(path)
+                    except OSError as exc:
+                        warning = f"Could not inspect result artifact {path}: {exc}"
+                        logger.warning(warning, exc_info=True)
+                        warnings.append(warning)
+            return ResultStorageStats(result_count, bytes_used, tuple(warnings))
+
+    def cleanup_expired_results(
+        self,
+        work_directory: str | Path | None = None,
+        *,
+        retention_hours: int | None = None,
+        protected_job_ids: Iterable[UUID] = (),
+    ) -> ResultCleanupReport:
+        """Delete expired artifacts, protecting active and displayed results."""
+        directory = self._normalize_work_directory(work_directory)
+        configured_hours = (
+            ComparisonConfig().result_retention_hours
+            if retention_hours is None
+            else retention_hours
+        )
+        try:
+            effective_hours = resolve_result_retention_hours(configured_hours)
+        except ValueError as exc:
+            logger.warning("Skipping result retention cleanup: %s", exc)
+            return ResultCleanupReport(warnings=(str(exc),))
+        if effective_hours == 0:
+            return ResultCleanupReport()
+
+        cutoff = time.time() - effective_hours * 60 * 60
+        with self._lock:
+            return self._delete_job_artifacts(
+                directory,
+                cutoff=cutoff,
+                protected_job_ids=self._protected_job_ids(protected_job_ids),
+            )
+
+    def clear_finished_results(
+        self,
+        work_directory: str | Path | None = None,
+        *,
+        protected_job_ids: Iterable[UUID] = (),
+    ) -> ResultCleanupReport:
+        """Delete all finished result artifacts in a directory."""
+        directory = self._normalize_work_directory(work_directory)
+        with self._lock:
+            return self._delete_job_artifacts(
+                directory,
+                cutoff=None,
+                protected_job_ids=self._protected_job_ids(protected_job_ids),
+            )
+
+    def _protected_job_ids(self, additional: Iterable[UUID]) -> set[UUID]:
+        protected = set(additional)
+        protected.update(self._displayed_results.values())
+        protected.update(
+            job_id
+            for job_id, state in self._jobs.items()
+            if state.status in {JobStatus.PENDING, JobStatus.RUNNING}
+        )
+        return protected
+
+    def _delete_job_artifacts(
+        self,
+        work_directory: Path,
+        *,
+        cutoff: float | None,
+        protected_job_ids: set[UUID],
+    ) -> ResultCleanupReport:
+        artifacts, warnings = self._collect_job_artifacts(work_directory)
+        results_deleted = 0
+        bytes_freed = 0
+        for job_id, job_artifacts in artifacts.items():
+            if job_id in protected_job_ids:
+                continue
+            try:
+                newest_mtime = max(path.stat().st_mtime for path in job_artifacts.values())
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                warning = f"Could not inspect result artifacts for job {job_id}: {exc}"
+                logger.warning(warning, exc_info=True)
+                warnings.append(warning)
+                continue
+            if cutoff is not None and newest_mtime >= cutoff:
+                continue
+
+            for artifact_type, path in job_artifacts.items():
+                try:
+                    size = self._artifact_size(path)
+                    self._delete_artifact(path)
+                except FileNotFoundError:
+                    continue
+                except OSError as exc:
+                    warning = f"Could not remove result artifact {path}: {exc}"
+                    logger.warning(warning, exc_info=True)
+                    warnings.append(warning)
+                    continue
+                bytes_freed += size
+                if artifact_type == "database":
+                    results_deleted += 1
+        return ResultCleanupReport(results_deleted, bytes_freed, tuple(warnings))
+
+    def _normalize_work_directory(self, work_directory: str | Path | None) -> Path:
+        return Path(work_directory or self.database_directory).expanduser().resolve()
+
+    @staticmethod
+    def _collect_job_artifacts(
+        work_directory: Path,
+    ) -> tuple[dict[UUID, dict[str, Path]], list[str]]:
+        artifacts: dict[UUID, dict[str, Path]] = {}
+        warnings: list[str] = []
+        try:
+            paths = work_directory.iterdir()
+            for path in paths:
+                if path.is_symlink():
+                    continue
+                if path.name.endswith(".duckdb.wal"):
+                    artifact_type = "wal"
+                    id_text = path.name[: -len(".duckdb.wal")]
+                    valid_type = path.is_file()
+                elif path.name.endswith(".duckdb"):
+                    artifact_type = "database"
+                    id_text = path.name[: -len(".duckdb")]
+                    valid_type = path.is_file()
+                elif path.name.endswith("_tmp"):
+                    artifact_type = "temporary"
+                    id_text = path.name[: -len("_tmp")]
+                    valid_type = path.is_dir()
+                else:
+                    continue
+                try:
+                    job_id = UUID(id_text)
+                except ValueError:
+                    continue
+                if str(job_id) != id_text or not valid_type:
+                    continue
+                artifacts.setdefault(job_id, {})[artifact_type] = path
+        except FileNotFoundError:
+            return artifacts, warnings
+        except OSError as exc:
+            warning = f"Could not list work directory {work_directory}: {exc}"
+            logger.warning(warning, exc_info=True)
+            warnings.append(warning)
+        return artifacts, warnings
+
+    @staticmethod
+    def _artifact_size(path: Path) -> int:
+        if path.is_dir():
+            return sum(
+                child.stat().st_size
+                for child in path.rglob("*")
+                if child.is_file() and not child.is_symlink()
+            )
+        return path.stat().st_size
+
+    @staticmethod
+    def _delete_artifact(path: Path) -> None:
+        if path.is_symlink():
+            raise OSError("refusing to delete a symbolic link")
+        if path.is_dir():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
 
     def get_job(self, job_id: UUID) -> JobSnapshot:
         """Return a consistent snapshot of a known job."""

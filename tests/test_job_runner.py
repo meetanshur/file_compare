@@ -1,5 +1,8 @@
+import os
 import threading
+import time
 from types import SimpleNamespace
+from uuid import uuid4
 
 import duckdb
 import pytest
@@ -203,6 +206,140 @@ def test_work_directory_environment_variable_overrides_config(tmp_path, monkeypa
         snapshot = runner.wait(job_id, timeout=10)
 
     assert snapshot.status is JobStatus.COMPLETED
+
+
+def test_retention_deletes_old_result_and_keeps_new_result(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("FILE_COMPARE_RESULT_RETENTION_HOURS", raising=False)
+    work_directory = tmp_path / "jobs"
+    work_directory.mkdir()
+    old_job_id = uuid4()
+    new_job_id = uuid4()
+    old_database = work_directory / f"{old_job_id}.duckdb"
+    old_wal = work_directory / f"{old_job_id}.duckdb.wal"
+    old_temp = work_directory / f"{old_job_id}_tmp"
+    new_database = work_directory / f"{new_job_id}.duckdb"
+    old_database.write_bytes(b"old database")
+    old_wal.write_bytes(b"old wal")
+    old_temp.mkdir()
+    (old_temp / "spill").write_bytes(b"old spill")
+    new_database.write_bytes(b"new database")
+    old_timestamp = time.time() - 48 * 60 * 60
+    for path in (old_database, old_wal, old_temp):
+        os.utime(path, (old_timestamp, old_timestamp))
+
+    with ComparisonJobRunner(work_directory, max_workers=1) as runner:
+        report = runner.cleanup_expired_results(retention_hours=24)
+
+    assert report.results_deleted == 1
+    assert not old_database.exists()
+    assert not old_wal.exists()
+    assert not old_temp.exists()
+    assert new_database.exists()
+
+
+def test_submit_cleans_expired_results_before_starting_worker(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("FILE_COMPARE_RESULT_RETENTION_HOURS", raising=False)
+    work_directory = tmp_path / "jobs"
+    work_directory.mkdir()
+    expired_database = work_directory / f"{uuid4()}.duckdb"
+    expired_database.write_bytes(b"expired")
+    old_timestamp = time.time() - 48 * 60 * 60
+    os.utime(expired_database, (old_timestamp, old_timestamp))
+
+    def worker(_context):
+        assert not expired_database.exists()
+
+    with ComparisonJobRunner(work_directory, max_workers=1) as runner:
+        job_id = runner.submit(
+            worker,
+            config=ComparisonConfig(result_retention_hours=1),
+        )
+        snapshot = runner.wait(job_id, timeout=10)
+
+    assert snapshot.status is JobStatus.COMPLETED
+    assert not expired_database.exists()
+
+
+def test_retention_never_deletes_running_job_database(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("FILE_COMPARE_RESULT_RETENTION_HOURS", raising=False)
+    work_directory = tmp_path / "jobs"
+    started = threading.Event()
+    release = threading.Event()
+
+    def worker(_context):
+        started.set()
+        assert release.wait(timeout=10)
+
+    with ComparisonJobRunner(work_directory, max_workers=1) as runner:
+        job_id = runner.submit(worker)
+        assert started.wait(timeout=10)
+        database_path = runner.database_path(job_id)
+        old_timestamp = time.time() - 48 * 60 * 60
+        os.utime(database_path, (old_timestamp, old_timestamp))
+        temp_directory = work_directory / f"{job_id}_tmp"
+        os.utime(temp_directory, (old_timestamp, old_timestamp))
+
+        report = runner.cleanup_expired_results(retention_hours=1)
+
+        assert report.results_deleted == 0
+        assert database_path.exists()
+        assert temp_directory.exists()
+        release.set()
+        assert runner.wait(job_id, timeout=10).status is JobStatus.COMPLETED
+
+
+def test_cleanup_ignores_unknown_files_and_protects_displayed_result(tmp_path) -> None:
+    work_directory = tmp_path / "jobs"
+    work_directory.mkdir()
+    finished_job_id = uuid4()
+    displayed_job_id = uuid4()
+    finished_database = work_directory / f"{finished_job_id}.duckdb"
+    displayed_database = work_directory / f"{displayed_job_id}.duckdb"
+    unknown_database = work_directory / "notes.duckdb"
+    unknown_file = work_directory / "keep.txt"
+    finished_database.write_bytes(b"finished")
+    displayed_database.write_bytes(b"displayed")
+    unknown_database.write_bytes(b"unknown")
+    unknown_file.write_bytes(b"keep")
+
+    with ComparisonJobRunner(work_directory, max_workers=1) as runner:
+        runner.set_displayed_result("ui-session", displayed_job_id)
+        report = runner.clear_finished_results()
+
+    assert report.results_deleted == 1
+    assert not finished_database.exists()
+    assert displayed_database.exists()
+    assert unknown_database.exists()
+    assert unknown_file.exists()
+
+
+def test_locked_result_file_returns_warning_without_raising(
+    tmp_path,
+    monkeypatch,
+    caplog,
+) -> None:
+    work_directory = tmp_path / "jobs"
+    work_directory.mkdir()
+    job_id = uuid4()
+    database_path = work_directory / f"{job_id}.duckdb"
+    database_path.write_bytes(b"locked")
+    old_timestamp = time.time() - 48 * 60 * 60
+    os.utime(database_path, (old_timestamp, old_timestamp))
+
+    with ComparisonJobRunner(work_directory, max_workers=1) as runner:
+        original_delete = runner._delete_artifact
+
+        def fail_for_locked_database(path):
+            if path == database_path:
+                raise PermissionError("file is locked")
+            original_delete(path)
+
+        monkeypatch.setattr(runner, "_delete_artifact", fail_for_locked_database)
+        report = runner.cleanup_expired_results(retention_hours=1)
+
+    assert database_path.exists()
+    assert any("file is locked" in warning for warning in report.warnings)
+    assert "Could not remove result artifact" in caplog.text
 
 
 def test_runner_rejects_jobs_above_capacity(tmp_path) -> None:

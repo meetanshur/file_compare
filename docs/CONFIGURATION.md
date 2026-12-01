@@ -27,9 +27,18 @@ available and required bytes. Set the work directory to a writable location
 on another drive when necessary. This is a conservative preflight estimate,
 not a hard upper bound on disk use.
 
-Raw staging and spill data are removed after every terminal outcome.
-Successful job databases remain available for UI paging and export; job
-databases for failed or cancelled comparisons are removed.
+`result_retention_hours` controls automatic deletion of completed result
+databases and leftover job temp folders. It defaults to 24 hours; `0` keeps
+results forever. `FILE_COMPARE_RESULT_RETENTION_HOURS` overrides the config
+value and must be a non-negative integer. Expired results are removed at app
+startup and before each new job, based on the newest artifact modification
+time. Running jobs and results currently displayed in any UI session are
+protected. The UI's confirmed **Clear old results** action removes all other
+finished results immediately and reports the space freed.
+
+Raw staging and spill data are removed after every terminal outcome. Failed
+and cancelled job databases are removed; successful databases remain available
+for UI paging and export until retention cleanup or explicit user cleanup.
 
 The available rule presets are:
 
@@ -60,18 +69,21 @@ The Streamlit UI uses the built-in agent defaults and checks
 
 ## Environment variables and `.env.example`
 
-[`.env.example`](../.env.example) contains blank `OPENAI_API_KEY` and
-`FILE_COMPARE_WORK_DIR` entries as templates. The application does not
-automatically load `.env` files. Set variables in the process environment or
-your deployment's secret manager. For PowerShell, set them only for the
-current session:
+[`.env.example`](../.env.example) contains `OPENAI_API_KEY`,
+`FILE_COMPARE_WORK_DIR`, and `FILE_COMPARE_RESULT_RETENTION_HOURS` templates.
+The application does not automatically load `.env` files. Set variables in
+the process environment or your deployment's secret manager. For PowerShell,
+set them only for the current session:
 
 ```powershell
 $env:OPENAI_API_KEY = "<your-key>"
 $env:FILE_COMPARE_WORK_DIR = "E:\file-compare-jobs"
+$env:FILE_COMPARE_RESULT_RETENTION_HOURS = "24"
 streamlit run src/ui/app.py
 ```
 
 Do not paste a real key into source control or an example file. The
 `.env` file is gitignored. Leave the key unset to run without AI features.
 Leave `FILE_COMPARE_WORK_DIR` unset to use the default directory.
+Leave `FILE_COMPARE_RESULT_RETENTION_HOURS` unset to retain results for 24
+hours; set it to `0` to keep them forever.
