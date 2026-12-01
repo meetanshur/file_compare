@@ -145,6 +145,7 @@ def _active_work_directory(runner: ComparisonJobRunner, job_id: UUID | None) -> 
 def _render_result_cleanup(
     runner: ComparisonJobRunner,
     work_directory: Path,
+    current_job_id: UUID | None,
 ) -> None:
     st.sidebar.subheader("Result storage")
     confirmed = st.sidebar.checkbox(
@@ -156,7 +157,10 @@ def _render_result_cleanup(
         key="clear_old_results",
         disabled=not confirmed,
     ):
-        report = runner.clear_finished_results(work_directory)
+        report = runner.clear_finished_results(
+            work_directory,
+            protected_job_ids=(current_job_id,) if current_job_id is not None else (),
+        )
         st.sidebar.success(
             f"Removed {report.results_deleted} result(s), freeing "
             f"{_format_storage_size(report.bytes_freed)}."
@@ -353,7 +357,11 @@ def main() -> None:
         for warning in cleanup_report.warnings:
             st.sidebar.warning(warning)
         st.session_state["_result_retention_checked"] = True
-    _render_result_cleanup(runner, _active_work_directory(runner, current_job_id))
+    _render_result_cleanup(
+        runner,
+        _active_work_directory(runner, current_job_id),
+        current_job_id,
+    )
 
     with st.form("comparison"):
         source_a_uri = st.text_input("File A path or S3 URI")

@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import pandas as pd
 import pyarrow as pa
+import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 from common.comparison_config import Strictness
@@ -18,6 +19,7 @@ from ui.app import (
     _findings_table_rows,
     _load_findings_page,
     _record_summary_value,
+    _runner,
 )
 
 
@@ -218,3 +220,89 @@ def test_clear_old_results_sidebar_button_requires_confirmation(tmp_path, monkey
     assert not result_path.exists()
     assert unknown_path.exists()
     assert any("Removed 1 result(s)" in item.value for item in app.success)
+
+
+def test_clear_old_results_keeps_current_job_and_new_session_can_clear_all(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    work_directory = tmp_path / "work"
+    monkeypatch.setenv("FILE_COMPARE_WORK_DIR", str(work_directory))
+    monkeypatch.setenv("FILE_COMPARE_RESULT_RETENTION_HOURS", "0")
+    st.cache_resource.clear()
+    runner = _runner()
+    deleted_reports = []
+    original_clear = ComparisonJobRunner.clear_finished_results
+
+    def track_clear(self, *args, **kwargs):
+        report = original_clear(self, *args, **kwargs)
+        deleted_reports.append(report)
+        return report
+
+    monkeypatch.setattr(ComparisonJobRunner, "clear_finished_results", track_clear)
+    app_path = Path(__file__).resolve().parents[1] / "src" / "ui" / "app.py"
+
+    try:
+        first_job_id = runner.submit(lambda _context: None)
+        displayed_job_id = runner.submit(lambda _context: None)
+        assert runner.wait(first_job_id, timeout=5).status is JobStatus.COMPLETED
+        assert runner.wait(displayed_job_id, timeout=5).status is JobStatus.COMPLETED
+        runner.set_displayed_result("previous-page-session", first_job_id)
+
+        app = AppTest.from_file(str(app_path), default_timeout=10)
+        app.session_state["comparison_job_id"] = str(displayed_job_id)
+        app.run()
+        app.get_by_key("confirm_clear_finished_results").set_value(True).run()
+        app.get_by_key("clear_old_results").click().run()
+
+        assert not runner.database_path(first_job_id).exists()
+        assert runner.database_path(displayed_job_id).exists()
+        assert runner.result_storage_stats(work_directory).result_count == 1
+        assert deleted_reports[-1].results_deleted == 1
+        assert deleted_reports[-1].bytes_freed > 0
+
+        third_job_id = runner.submit(lambda _context: None)
+        assert runner.wait(third_job_id, timeout=5).status is JobStatus.COMPLETED
+
+        refreshed_app = AppTest.from_file(str(app_path), default_timeout=10).run()
+        refreshed_app.get_by_key("confirm_clear_finished_results").set_value(True).run()
+        refreshed_app.get_by_key("clear_old_results").click().run()
+
+        assert not runner.database_path(displayed_job_id).exists()
+        assert not runner.database_path(third_job_id).exists()
+        assert runner.result_storage_stats(work_directory).result_count == 0
+        assert deleted_reports[-1].results_deleted == 2
+        assert deleted_reports[-1].bytes_freed > 0
+    finally:
+        runner.shutdown()
+        st.cache_resource.clear()
+
+
+def test_clear_old_results_shows_warning_for_locked_file(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("FILE_COMPARE_WORK_DIR", str(tmp_path))
+    monkeypatch.setenv("FILE_COMPARE_RESULT_RETENTION_HOURS", "0")
+    st.cache_resource.clear()
+    result_path = tmp_path / f"{uuid4()}.duckdb"
+    result_path.write_bytes(b"locked result")
+    original_delete = ComparisonJobRunner._delete_artifact
+
+    def fail_for_locked_file(path):
+        if path == result_path:
+            raise PermissionError("file is locked")
+        original_delete(path)
+
+    monkeypatch.setattr(ComparisonJobRunner, "_delete_artifact", staticmethod(fail_for_locked_file))
+    app_path = Path(__file__).resolve().parents[1] / "src" / "ui" / "app.py"
+
+    try:
+        app = AppTest.from_file(str(app_path), default_timeout=10).run()
+        app.get_by_key("confirm_clear_finished_results").set_value(True).run()
+        app.get_by_key("clear_old_results").click().run()
+
+        assert result_path.exists()
+        assert any(
+            result_path.name in item.value and "Could not delete result file" in item.value
+            for item in app.warning
+        )
+    finally:
+        st.cache_resource.clear()

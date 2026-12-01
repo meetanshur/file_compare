@@ -284,6 +284,10 @@ def test_retention_never_deletes_running_job_database(tmp_path, monkeypatch) -> 
         assert report.results_deleted == 0
         assert database_path.exists()
         assert temp_directory.exists()
+        clear_report = runner.clear_finished_results()
+        assert clear_report.results_deleted == 0
+        assert database_path.exists()
+        assert temp_directory.exists()
         release.set()
         assert runner.wait(job_id, timeout=10).status is JobStatus.COMPLETED
 
@@ -303,8 +307,9 @@ def test_cleanup_ignores_unknown_files_and_protects_displayed_result(tmp_path) -
     unknown_file.write_bytes(b"keep")
 
     with ComparisonJobRunner(work_directory, max_workers=1) as runner:
+        runner.set_displayed_result("stale-ui-session", finished_job_id)
         runner.set_displayed_result("ui-session", displayed_job_id)
-        report = runner.clear_finished_results()
+        report = runner.clear_finished_results(protected_job_ids=(displayed_job_id,))
 
     assert report.results_deleted == 1
     assert not finished_database.exists()
@@ -339,7 +344,8 @@ def test_locked_result_file_returns_warning_without_raising(
 
     assert database_path.exists()
     assert any("file is locked" in warning for warning in report.warnings)
-    assert "Could not remove result artifact" in caplog.text
+    assert any(database_path.name in warning for warning in report.warnings)
+    assert "Could not delete result file" in caplog.text
 
 
 def test_runner_rejects_jobs_above_capacity(tmp_path) -> None:

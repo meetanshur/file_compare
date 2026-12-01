@@ -313,18 +313,27 @@ class ComparisonJobRunner:
         *,
         protected_job_ids: Iterable[UUID] = (),
     ) -> ResultCleanupReport:
-        """Delete all finished result artifacts in a directory."""
+        """Delete finished artifacts except explicitly protected and active jobs."""
         directory = self._normalize_work_directory(work_directory)
         with self._lock:
             return self._delete_job_artifacts(
                 directory,
                 cutoff=None,
-                protected_job_ids=self._protected_job_ids(protected_job_ids),
+                protected_job_ids=self._protected_job_ids(
+                    protected_job_ids,
+                    include_displayed_results=False,
+                ),
             )
 
-    def _protected_job_ids(self, additional: Iterable[UUID]) -> set[UUID]:
+    def _protected_job_ids(
+        self,
+        additional: Iterable[UUID],
+        *,
+        include_displayed_results: bool = True,
+    ) -> set[UUID]:
         protected = set(additional)
-        protected.update(self._displayed_results.values())
+        if include_displayed_results:
+            protected.update(self._displayed_results.values())
         protected.update(
             job_id
             for job_id, state in self._jobs.items()
@@ -364,7 +373,7 @@ class ComparisonJobRunner:
                 except FileNotFoundError:
                     continue
                 except OSError as exc:
-                    warning = f"Could not remove result artifact {path}: {exc}"
+                    warning = f"Could not delete result file '{path}': {exc}"
                     logger.warning(warning, exc_info=True)
                     warnings.append(warning)
                     continue
